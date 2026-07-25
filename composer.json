@@ -1,0 +1,47 @@
+{
+    "name": "devinci-it/cerberus-web",
+    "description": "A framework-neutral PHP password gateway: protect any app (or selected routes) behind a shared-password login. Ships a standalone front-controller gate and a PSR-15 middleware.",
+    "type": "library",
+    "keywords": ["middleware", "password", "gateway", "psr-15", "auth", "gatekeeper", "mvc"],
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "Vincent De Torres",
+            "homepage": "https://vdetorres.com"
+        }
+    ],
+    "require": {
+        "php": ">=8.1",
+        "psr/http-message": "^1.1 || ^2.0",
+        "psr/http-server-middleware": "^1.0",
+        "psr/http-server-handler": "^1.0"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^10.5"
+    },
+    "suggest": {
+        "nyholm/psr7": "A PSR-7/PSR-17 implementation, needed to use the PSR-15 middleware adapter with a slim/mezzio stack",
+        "psr/log": "Required only to route audit events to an existing PSR-3 logger via Audit\\Psr3AuditLogger"
+    },
+    "autoload": {
+        "psr-4": {
+            "DevinciIT\\CerberusWeb\\": "src/"
+        },
+        "files": [
+            "src/Support/helpers.php"
+        ]
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "DevinciIT\\CerberusWeb\\Tests\\": "tests/"
+        }
+    },
+    "bin": [
+        "bin/cerberus"
+    ],
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}

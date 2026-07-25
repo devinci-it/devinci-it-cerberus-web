@@ -1,0 +1,107 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Password gateway CLI.
+ *
+ *   cerberus hash [password]     Generate a password_hash() digest.
+ *   cerberus verify <hash>       Check a password against a hash (prompts).
+ *   cerberus publish <dir>       Copy the default config into <dir>/gateway.php.
+ *   cerberus help                Show this help.
+ *
+ * Works both from vendor/bin/gateway (installed) and from a checkout.
+ */
+
+(static function (array $argv): int {
+    foreach ([__DIR__ . '/../vendor/autoload.php', __DIR__ . '/../../../autoload.php'] as $auto) {
+        if (is_file($auto)) {
+            require $auto;
+            break;
+        }
+    }
+
+    $command = $argv[1] ?? 'help';
+
+    $prompt = static function (string $label): string {
+        fwrite(STDOUT, $label);
+        $isTty = function_exists('stream_isatty') && @stream_isatty(STDIN);
+        if ($isTty && function_exists('shell_exec') && stripos(PHP_OS, 'WIN') === false) {
+            @shell_exec('stty -echo');
+            $value = rtrim((string) fgets(STDIN), "\n");
+            @shell_exec('stty echo');
+            fwrite(STDOUT, "\n");
+        } else {
+            $value = rtrim((string) fgets(STDIN), "\n");
+        }
+
+        return $value;
+    };
+
+    switch ($command) {
+        case 'hash':
+            $password = $argv[2] ?? $prompt('Password to hash: ');
+            if ($password === '') {
+                fwrite(STDERR, "No password provided.\n");
+
+                return 1;
+            }
+            $hash = \DevinciIT\CerberusWeb\Support\Hasher::make($password);
+            fwrite(STDOUT, $hash . "\n");
+            fwrite(STDERR, "\nAdd this to your config 'hashes' array, or export it:\n");
+            fwrite(STDERR, "  export GATEWAY_PASSWORD_HASH='" . $hash . "'\n");
+
+            return 0;
+
+        case 'verify':
+            $hash = $argv[2] ?? '';
+            if ($hash === '') {
+                fwrite(STDERR, "Usage: gateway verify <hash>\n");
+
+                return 1;
+            }
+            $password = $prompt('Password to check: ');
+            $ok = password_verify($password, $hash);
+            fwrite(STDOUT, ($ok ? "MATCH" : "NO MATCH") . "\n");
+
+            return $ok ? 0 : 1;
+
+        case 'publish':
+            $dir = $argv[2] ?? getcwd();
+            $src = __DIR__ . '/../config/gateway.php';
+            $dest = rtrim((string) $dir, '/') . '/gateway.php';
+            if (!is_dir((string) $dir)) {
+                fwrite(STDERR, "Target directory does not exist: {$dir}\n");
+
+                return 1;
+            }
+            if (is_file($dest)) {
+                fwrite(STDERR, "Refusing to overwrite existing file: {$dest}\n");
+
+                return 1;
+            }
+            if (!copy($src, $dest)) {
+                fwrite(STDERR, "Failed to copy config to {$dest}\n");
+
+                return 1;
+            }
+            fwrite(STDOUT, "Published config to {$dest}\n");
+
+            return 0;
+
+        case 'help':
+        default:
+            fwrite(STDOUT, <<<TXT
+            CerberusWeb CLI
+
+              cerberus hash [password]   Generate a password_hash() digest
+              cerberus verify <hash>     Check a password against a hash (prompts)
+              cerberus publish [dir]     Copy the default config into <dir>/gateway.php
+              cerberus help              Show this help
+
+            TXT);
+
+            return 0;
+    }
+})($argv);
