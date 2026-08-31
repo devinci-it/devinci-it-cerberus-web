@@ -80,10 +80,42 @@ final class NativeSessionStore implements SessionStoreInterface
         unset($_SESSION[self::NS][$key]);
     }
 
+    /**
+     * A "logout" needs to end the session the browser is presenting, not
+     * just clear this store's own namespace inside it — otherwise the
+     * exact same session cookie stays valid, with only the auth flag
+     * inside it switched off; nothing stops that cookie's session id from
+     * decoding to real (if now unflagged) session storage. This still
+     * clears the namespace first (unchanged, and cheap insurance if the
+     * teardown below can't run — headers already sent, cookies off), then
+     * does what PHP's own session_destroy() docs call a real logout:
+     * destroy the session's storage and expire the cookie the browser is
+     * holding. It deliberately leaves $_SESSION itself alone otherwise —
+     * this store still only owns its own namespace, per the class doc
+     * comment — a later start() (e.g. to seed the login page's CSRF
+     * token) transparently begins a fresh session with a fresh cookie.
+     */
     public function flush(): void
     {
         $this->start();
         $_SESSION[self::NS] = [];
+
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            if (ini_get('session.use_cookies') && !headers_sent()) {
+                $params = session_get_cookie_params();
+                setcookie(session_name(), '', [
+                    'expires' => time() - 42000,
+                    'path' => $params['path'],
+                    'domain' => $params['domain'],
+                    'secure' => $params['secure'],
+                    'httponly' => $params['httponly'],
+                    'samesite' => $params['samesite'] ?? 'Lax',
+                ]);
+            }
+
+            session_destroy();
+            $this->started = false;
+        }
     }
 
     public function regenerate(): void

@@ -142,6 +142,15 @@ final class Gateway
         // mode your controllers own them and call login()/logout() directly.
         if ($managed) {
             // Logout: clear state and bounce to the login page, regardless of method.
+            // flush() below tears down the session cookie entirely (see
+            // NativeSessionStore::flush()), so nothing survives in session
+            // storage to carry "where they were" across to the next login —
+            // that has to ride along in the redirect URL itself instead (a
+            // `next` query param, sanitized to a same-origin path). The
+            // login page picks it up below and seeds it as the intended URL
+            // through the exact same mechanism a normal mid-navigation
+            // challenge already uses, so a manual "Lock" behaves like any
+            // other challenge: sign back in, land back where you were.
             if ($this->pathIs($ctx->path, $this->config->logoutPath)) {
                 $wasAuthed = $this->session->get(self::K_AUTH) === true;
                 if ($wasAuthed) {
@@ -149,7 +158,15 @@ final class Gateway
                 }
                 $this->session->flush();
 
-                return GateResult::redirect($this->config->loginPath);
+                $loginPath = $this->config->loginPath;
+                if ($this->config->useIntendedUrl && $ctx->referer !== null) {
+                    $return = $this->sanitizeLocalPath($ctx->referer);
+                    if ($return !== null && !$this->pathIs($return, $this->config->logoutPath)) {
+                        $loginPath .= '?next=' . rawurlencode($return);
+                    }
+                }
+
+                return GateResult::redirect($loginPath);
             }
 
             // Login POST: this is an authentication attempt, not app traffic.
@@ -167,6 +184,17 @@ final class Gateway
 
         // Login GET while unauthenticated (managed only): render the form.
         if ($managed && $this->pathIs($ctx->path, $this->config->loginPath)) {
+            // Seeds intended from a `next` query param (only ever one this
+            // same class set, on the logout redirect above) through the
+            // same K_INTENDED slot a mid-navigation challenge already uses
+            // below — performLogin() needs no separate code path for it.
+            if ($this->config->useIntendedUrl) {
+                $next = $this->sanitizeLocalPath((string) $ctx->query('next', ''));
+                if ($next !== null) {
+                    $this->session->put(self::K_INTENDED, $next);
+                }
+            }
+
             return $this->challenge($ctx, status: 200);
         }
 
@@ -425,6 +453,30 @@ final class Gateway
     private function pathIs(string $path, string $configured): bool
     {
         return $this->matcher->matches($path, $configured);
+    }
+
+    /**
+     * Strips a URL down to just its same-origin path(+query), or returns
+     * null if it isn't one — used any time a "where to go back to" value
+     * (Referer on logout, `next` on the login page) is about to feed a
+     * redirect target. Discarding scheme/host/fragment outright means the
+     * result can never carry an attacker-supplied absolute URL through to
+     * an open redirect, regardless of where the raw value came from.
+     */
+    private function sanitizeLocalPath(string $raw): ?string
+    {
+        if ($raw === '') {
+            return null;
+        }
+
+        $path = parse_url($raw, PHP_URL_PATH);
+        if (!is_string($path) || $path === '' || $path[0] !== '/') {
+            return null;
+        }
+
+        $query = parse_url($raw, PHP_URL_QUERY);
+
+        return is_string($query) && $query !== '' ? $path . '?' . $query : $path;
     }
 
     /**

@@ -14,6 +14,7 @@ final class RequestContext
 {
     /**
      * @param array<string,mixed> $parsedBody Parsed POST body (form fields).
+     * @param array<string,mixed> $queryParams Parsed query string (GET params).
      */
     public function __construct(
         public readonly string $method,
@@ -22,6 +23,8 @@ final class RequestContext
         public readonly array $parsedBody = [],
         public readonly ?string $clientIp = null,
         public readonly ?string $userAgent = null,
+        public readonly ?string $referer = null,
+        public readonly array $queryParams = [],
     ) {
     }
 
@@ -41,12 +44,21 @@ final class RequestContext
             // the real client IP yourself and construct RequestContext directly.
             clientIp: isset($_SERVER['REMOTE_ADDR']) ? (string) $_SERVER['REMOTE_ADDR'] : null,
             userAgent: isset($_SERVER['HTTP_USER_AGENT']) ? (string) $_SERVER['HTTP_USER_AGENT'] : null,
+            referer: isset($_SERVER['HTTP_REFERER']) ? (string) $_SERVER['HTTP_REFERER'] : null,
+            queryParams: $_GET,
         );
     }
 
     public function input(string $key, ?string $default = null): ?string
     {
         $v = $this->parsedBody[$key] ?? $default;
+
+        return is_string($v) ? $v : $default;
+    }
+
+    public function query(string $key, ?string $default = null): ?string
+    {
+        $v = $this->queryParams[$key] ?? $default;
 
         return is_string($v) ? $v : $default;
     }
