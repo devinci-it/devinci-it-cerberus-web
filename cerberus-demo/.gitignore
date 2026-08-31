@@ -1,0 +1,6 @@
+/vendor/
+/composer.lock
+/.env
+/storage/*.json
+!/storage/notes.example.json
+/storage/logs/

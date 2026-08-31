@@ -4,7 +4,7 @@
  * Password gateway configuration.
  *
  * Copy this file into your app (e.g. config/gateway.php) and point the gateway
- * at it. Generate the hash with:  vendor/bin/gateway hash
+ * at it. Generate the hash with:  vendor/bin/cerberus hash
  *
  * Prefer supplying the hash via environment variable so it never lands in VCS.
  */

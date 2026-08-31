@@ -15,6 +15,11 @@ final class Config
     public const MODE_PROTECT_ALL = 'protect_all';
     public const MODE_PROTECT_LISTED = 'protect_listed';
 
+    /** Gateway owns the login/logout routes and renders the form. */
+    public const LOGIN_MANAGED = 'managed';
+    /** Your app owns the login/logout routes; the gateway redirects to them. */
+    public const LOGIN_APP = 'app';
+
     /**
      * @param string[] $hashes    One or more password_hash() digests.
      * @param string[] $only      Paths to protect when mode is protect_listed.
@@ -23,6 +28,7 @@ final class Config
     public function __construct(
         public readonly array $hashes,
         public readonly string $mode = self::MODE_PROTECT_ALL,
+        public readonly string $loginMode = self::LOGIN_MANAGED,
         public readonly array $only = [],
         public readonly array $except = [],
         public readonly string $loginPath = '/gateway',
@@ -49,12 +55,16 @@ final class Config
         if ($this->hashes === []) {
             throw new \InvalidArgumentException(
                 'Password gateway: no password hashes configured. Generate one with '
-                . '`vendor/bin/gateway hash` and set it in your config or environment.'
+                    . '`vendor/bin/cerberus hash` and set it in your config or environment.'
             );
         }
 
         if (!in_array($this->mode, [self::MODE_PROTECT_ALL, self::MODE_PROTECT_LISTED], true)) {
             throw new \InvalidArgumentException("Password gateway: unknown mode '{$this->mode}'.");
+        }
+
+        if (!in_array($this->loginMode, [self::LOGIN_MANAGED, self::LOGIN_APP], true)) {
+            throw new \InvalidArgumentException("Password gateway: unknown login_mode '{$this->loginMode}'.");
         }
     }
 
@@ -65,7 +75,7 @@ final class Config
     {
         $hashes = $data['hashes'] ?? $data['hash'] ?? [];
         $hashes = is_string($hashes) ? [$hashes] : (array) $hashes;
-        $hashes = array_values(array_filter($hashes, static fn ($h) => is_string($h) && $h !== ''));
+        $hashes = array_values(array_filter($hashes, static fn($h) => is_string($h) && $h !== ''));
 
         $cookie = $data['cookie_params'] ?? [];
         $audit = is_array($data['audit'] ?? null) ? $data['audit'] : [];
@@ -73,6 +83,7 @@ final class Config
         return new self(
             hashes: $hashes,
             mode: (string) ($data['mode'] ?? self::MODE_PROTECT_ALL),
+            loginMode: (string) ($data['login_mode'] ?? self::LOGIN_MANAGED),
             only: array_values((array) ($data['only'] ?? [])),
             except: array_values((array) ($data['except'] ?? [])),
             loginPath: (string) ($data['login_path'] ?? '/gateway'),

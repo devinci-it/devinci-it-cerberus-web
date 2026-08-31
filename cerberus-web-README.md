@@ -26,7 +26,7 @@ pages, or wrapping a legacy app you do not want to rewrite auth for.
 
 **It is not** a user-authentication system. There are no accounts, roles, or
 per-user identity — only "does this visitor know the password." If you need
-real accounts, this is the wrong tool. You *can* issue several passwords (see
+real accounts, this is the wrong tool. You _can_ issue several passwords (see
 [Multiple passwords](#multiple-passwords)), but that is coarse access control,
 not identity.
 
@@ -42,7 +42,7 @@ requirement to run behind TLS.
 - For the PSR-15 adapter only: a PSR-7/PSR-17 implementation
   (e.g. `nyholm/psr7`) — your framework almost certainly already provides one.
 
-The PSR *interface* packages (`psr/http-message`, `psr/http-server-middleware`,
+The PSR _interface_ packages (`psr/http-message`, `psr/http-server-middleware`,
 `psr/http-server-handler`) are pulled in as dependencies. They are
 interface-only with zero runtime weight, which is why the PSR-15 adapter works
 out of the box while the standalone path stays framework-free.
@@ -62,12 +62,12 @@ adding this to the consuming app's `composer.json`:
 
 ```json
 {
-    "repositories": [
-        { "type": "vcs", "url": "https://github.com/devinci-it/cerberus-web" }
-    ],
-    "require": {
-        "devinci-it/cerberus-web": "dev-main"
-    }
+  "repositories": [
+    { "type": "vcs", "url": "https://github.com/devinci-it/cerberus-web" }
+  ],
+  "require": {
+    "devinci-it/cerberus-web": "dev-main"
+  }
 }
 ```
 
@@ -80,7 +80,7 @@ Then `composer update devinci-it/cerberus-web`.
 ### 1. Generate a password hash
 
 ```bash
-vendor/bin/gateway hash
+vendor/bin/cerberus hash
 # → prompts for a password, prints a bcrypt/argon2 digest
 ```
 
@@ -98,7 +98,7 @@ export GATEWAY_PASSWORD_HASH='$2y$10$...the digest from step 1...'
 ### 3. Publish the config
 
 ```bash
-vendor/bin/gateway publish config
+vendor/bin/cerberus publish config
 # → writes config/gateway.php (reads GATEWAY_PASSWORD_HASH by default)
 ```
 
@@ -188,10 +188,10 @@ submitted password.
 
 Two modes, set via `mode` in config:
 
-| Mode | Behavior |
-|------|----------|
-| `protect_all` (default) | Everything is gated **except** paths in `except`. |
-| `protect_listed` | Only paths in `only` are gated; everything else is open. |
+| Mode                    | Behavior                                                 |
+| ----------------------- | -------------------------------------------------------- |
+| `protect_all` (default) | Everything is gated **except** paths in `except`.        |
+| `protect_listed`        | Only paths in `only` are gated; everything else is open. |
 
 `except` is honored in **both** modes — it is the always-open list. Put your
 asset directories and health checks there so the login page can load its own
@@ -201,12 +201,12 @@ styles and monitors keep working.
 
 Patterns in `only` and `except` support three styles:
 
-| Style | Example | Matches |
-|-------|---------|---------|
-| Exact | `/health` | only `/health` |
-| Glob (single segment) | `/assets/*` | `/assets/app.css`, not `/assets/img/logo.png` |
-| Glob (cross segment) | `/assets/**` | `/assets/img/logo.png` too |
-| Regex | `#^/api/v\d+/#` | any pattern wrapped in `#...#`, used verbatim |
+| Style                 | Example         | Matches                                       |
+| --------------------- | --------------- | --------------------------------------------- |
+| Exact                 | `/health`       | only `/health`                                |
+| Glob (single segment) | `/assets/*`     | `/assets/app.css`, not `/assets/img/logo.png` |
+| Glob (cross segment)  | `/assets/**`    | `/assets/img/logo.png` too                    |
+| Regex                 | `#^/api/v\d+/#` | any pattern wrapped in `#...#`, used verbatim |
 
 Matching is on the path only (query string stripped) and is case-sensitive. A
 trailing slash is ignored, so `/admin` and `/admin/` are equivalent.
@@ -224,25 +224,25 @@ Example — gate the admin area only, leave the public site open:
 
 Every key from the published `config/gateway.php`:
 
-| Key | Default | Purpose |
-|-----|---------|---------|
-| `hashes` | *(required)* | One `password_hash()` digest, or an array of them. A single string is accepted. |
-| `mode` | `protect_all` | `protect_all` or `protect_listed`. |
-| `only` | `[]` | Paths to gate in `protect_listed` mode. |
-| `except` | `[]` | Always-open paths (both modes). |
-| `login_path` | `/gateway` | Where the login form lives and posts to. |
-| `logout_path` | `/gateway/logout` | Hitting this clears the session and redirects to login. |
-| `redirect_after_login` | `/` | Fallback destination when no intended URL was captured. |
-| `use_intended_url` | `true` | Send the visitor back to the page they first requested. |
-| `idle_timeout` | `0` | Seconds of inactivity before re-auth. `0` disables. |
-| `absolute_timeout` | `0` | Max session age in seconds before re-auth. `0` disables. |
-| `max_attempts` | `5` | Failed attempts before lockout. |
-| `lock_seconds` | `300` | Lockout duration. |
-| `decay_seconds` | `900` | Window over which failed attempts are counted. |
-| `session_name` | `pwgw_session` | Session cookie name (kept separate from your app's). |
-| `cookie_params` | `[]` | Passed to `session_set_cookie_params()`. Set `secure => true` on HTTPS. |
-| `title` / `heading` / `message` | — | Login page copy. |
-| `view_path` | `null` | Absolute path to a custom login template. |
+| Key                             | Default           | Purpose                                                                         |
+| ------------------------------- | ----------------- | ------------------------------------------------------------------------------- |
+| `hashes`                        | _(required)_      | One `password_hash()` digest, or an array of them. A single string is accepted. |
+| `mode`                          | `protect_all`     | `protect_all` or `protect_listed`.                                              |
+| `only`                          | `[]`              | Paths to gate in `protect_listed` mode.                                         |
+| `except`                        | `[]`              | Always-open paths (both modes).                                                 |
+| `login_path`                    | `/gateway`        | Where the login form lives and posts to.                                        |
+| `logout_path`                   | `/gateway/logout` | Hitting this clears the session and redirects to login.                         |
+| `redirect_after_login`          | `/`               | Fallback destination when no intended URL was captured.                         |
+| `use_intended_url`              | `true`            | Send the visitor back to the page they first requested.                         |
+| `idle_timeout`                  | `0`               | Seconds of inactivity before re-auth. `0` disables.                             |
+| `absolute_timeout`              | `0`               | Max session age in seconds before re-auth. `0` disables.                        |
+| `max_attempts`                  | `5`               | Failed attempts before lockout.                                                 |
+| `lock_seconds`                  | `300`             | Lockout duration.                                                               |
+| `decay_seconds`                 | `900`             | Window over which failed attempts are counted.                                  |
+| `session_name`                  | `pwgw_session`    | Session cookie name (kept separate from your app's).                            |
+| `cookie_params`                 | `[]`              | Passed to `session_set_cookie_params()`. Set `secure => true` on HTTPS.         |
+| `title` / `heading` / `message` | —                 | Login page copy.                                                                |
+| `view_path`                     | `null`            | Absolute path to a custom login template.                                       |
 
 ---
 
@@ -261,14 +261,14 @@ $hash = gateway_hash('secret');    // === Hasher::make('secret')
 
 ## CLI reference
 
-`vendor/bin/gateway`:
+`vendor/bin/cerberus`:
 
-| Command | Does |
-|---------|------|
+| Command           | Does                                                               |
+| ----------------- | ------------------------------------------------------------------ |
 | `hash [password]` | Print a `password_hash()` digest. Prompts (hidden) if no argument. |
-| `verify <hash>` | Prompt for a password and report MATCH / NO MATCH. |
-| `publish [dir]` | Copy the default config to `<dir>/gateway.php` (won't overwrite). |
-| `help` | Usage. |
+| `verify <hash>`   | Prompt for a password and report MATCH / NO MATCH.                 |
+| `publish [dir]`   | Copy the default config to `<dir>/gateway.php` (won't overwrite).  |
+| `help`            | Usage.                                                             |
 
 ---
 
@@ -285,7 +285,7 @@ a database:
 ```
 
 Any one of them unlocks access. Note this is not identity — the gate does not
-record *which* password was used. If you need to know who logged in, you need
+record _which_ password was used. If you need to know who logged in, you need
 real per-user auth, not this.
 
 ---
@@ -348,7 +348,7 @@ Read these before putting this in front of anything that matters.
 
 - **Run behind TLS.** A shared password sent over plain HTTP is exposed on the
   wire. Set `cookie_params => ['secure' => true, 'httponly' => true, 'samesite'
-  => 'Lax']` so the session cookie is HTTPS-only.
+=> 'Lax']` so the session cookie is HTTPS-only.
 - **The bundled throttle is a speed bump, not a wall.** `SessionThrottle` keys
   off the session, so an attacker who discards the cookie between attempts is
   never locked out. It stops casual guessing and honest fat-fingering, nothing

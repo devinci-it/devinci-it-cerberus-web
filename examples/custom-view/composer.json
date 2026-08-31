@@ -1,0 +1,15 @@
+{
+    "name": "devinci-it/cerberus-example-custom-view",
+    "description": "Runnable example: CerberusWeb stays in managed mode (it still owns /login, CSRF, throttling) but renders the consumer app's own view template instead of the default login page.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.1",
+        "devinci-it/cerberus-web": "*"
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "dev",
+    "prefer-stable": true
+}

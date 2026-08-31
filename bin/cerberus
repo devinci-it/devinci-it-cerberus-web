@@ -11,7 +11,7 @@ declare(strict_types=1);
  *   cerberus publish <dir>       Copy the default config into <dir>/gateway.php.
  *   cerberus help                Show this help.
  *
- * Works both from vendor/bin/gateway (installed) and from a checkout.
+ * Works both from vendor/bin/cerberus (installed) and from a checkout.
  */
 
 (static function (array $argv): int {

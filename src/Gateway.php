@@ -14,6 +14,7 @@ use DevinciIT\CerberusWeb\Contracts\SessionStoreInterface;
 use DevinciIT\CerberusWeb\Contracts\ThrottleInterface;
 use DevinciIT\CerberusWeb\Http\Decision;
 use DevinciIT\CerberusWeb\Http\GateResult;
+use DevinciIT\CerberusWeb\Http\LoginResult;
 use DevinciIT\CerberusWeb\Http\RequestContext;
 use DevinciIT\CerberusWeb\Http\StandaloneGate;
 use DevinciIT\CerberusWeb\Store\NativeSessionStore;
@@ -97,6 +98,19 @@ final class Gateway
     }
 
     /**
+     * Build a Gateway from a Config, a config array, or a path to a config file.
+     * @param Config|array<string,mixed>|string $config
+     */
+    public static function make(Config|array|string $config): self
+    {
+        return match (true) {
+            $config instanceof Config => new self($config),
+            is_string($config) => self::fromConfigFile($config),
+            default => new self(Config::fromArray($config)),
+        };
+    }
+
+    /**
      * One-liner for a front controller. Boots the gateway, evaluates the current
      * request, and — unless the visitor is allowed through — emits the response
      * and exits. On allow it simply returns so the host application continues.
@@ -105,13 +119,7 @@ final class Gateway
      */
     public static function protect(Config|array|string $config): GateResult
     {
-        $gateway = match (true) {
-            $config instanceof Config => new self($config),
-            is_string($config) => self::fromConfigFile($config),
-            default => new self(Config::fromArray($config)),
-        };
-
-        $gate = new StandaloneGate($gateway);
+        $gate = new StandaloneGate(self::make($config));
         $result = $gate->run();
 
         if (!$result->isAllow()) {
@@ -128,20 +136,26 @@ final class Gateway
     {
         $this->session->start();
 
-        // Logout: clear state and bounce to the login page, regardless of method.
-        if ($this->pathIs($ctx->path, $this->config->logoutPath)) {
-            $wasAuthed = $this->session->get(self::K_AUTH) === true;
-            if ($wasAuthed) {
-                $this->record(AuditEventType::Logout, $ctx);
+        $managed = $this->config->loginMode === Config::LOGIN_MANAGED;
+
+        // Managed mode only: the gateway owns the login/logout routes. In 'app'
+        // mode your controllers own them and call login()/logout() directly.
+        if ($managed) {
+            // Logout: clear state and bounce to the login page, regardless of method.
+            if ($this->pathIs($ctx->path, $this->config->logoutPath)) {
+                $wasAuthed = $this->session->get(self::K_AUTH) === true;
+                if ($wasAuthed) {
+                    $this->record(AuditEventType::Logout, $ctx);
+                }
+                $this->session->flush();
+
+                return GateResult::redirect($this->config->loginPath);
             }
-            $this->session->flush();
 
-            return GateResult::redirect($this->config->loginPath);
-        }
-
-        // Login POST: this is an authentication attempt, not app traffic.
-        if ($ctx->method === 'POST' && $this->pathIs($ctx->path, $this->config->loginPath)) {
-            return $this->attemptLogin($ctx);
+            // Login POST: this is an authentication attempt, not app traffic.
+            if ($ctx->method === 'POST' && $this->pathIs($ctx->path, $this->config->loginPath)) {
+                return $this->handleManagedLogin($ctx);
+            }
         }
 
         // Already authenticated: refresh idle clock and let the app handle it.
@@ -151,8 +165,8 @@ final class Gateway
             return GateResult::allow();
         }
 
-        // Login GET while unauthenticated: render the form (200, not 401 — it is the form itself).
-        if ($this->pathIs($ctx->path, $this->config->loginPath)) {
+        // Login GET while unauthenticated (managed only): render the form.
+        if ($managed && $this->pathIs($ctx->path, $this->config->loginPath)) {
             return $this->challenge($ctx, status: 200);
         }
 
@@ -161,7 +175,7 @@ final class Gateway
             return GateResult::allow();
         }
 
-        // Protected? If so, remember where they wanted to go and challenge.
+        // Protected? Remember where they wanted to go, then challenge or redirect.
         if ($this->isProtected($ctx->path)) {
             if ($ctx->method === 'GET' && $this->config->useIntendedUrl) {
                 $this->session->put(self::K_INTENDED, $ctx->fullUri);
@@ -169,6 +183,11 @@ final class Gateway
 
             if ($this->config->auditLogChallenges) {
                 $this->record(AuditEventType::Challenged, $ctx);
+            }
+
+            // 'app' mode: send the visitor to your login page instead of rendering.
+            if (!$managed) {
+                return GateResult::redirect($this->config->loginPath);
             }
 
             return $this->challenge($ctx, status: 401);
@@ -180,23 +199,88 @@ final class Gateway
 
     // -- Steps ---------------------------------------------------------------
 
-    private function attemptLogin(RequestContext $ctx): GateResult
+    // -- Public API for custom (app-owned) login/logout flows ----------------
+
+    /**
+     * CSRF token to embed in your own login form. Field name is up to you —
+     * whatever you render it as, pass the submitted value back to login().
+     */
+    public function csrfToken(): string
+    {
+        $this->session->start();
+
+        return $this->csrf->token();
+    }
+
+    /** The URL the visitor was trying to reach before being sent to login, if any. */
+    public function intendedUrl(): ?string
+    {
+        $this->session->start();
+        $v = $this->session->get(self::K_INTENDED);
+
+        return is_string($v) && $v !== '' ? $v : null;
+    }
+
+    /** Is the current visitor authenticated? For guarding UI or your own routes. */
+    public function check(?RequestContext $ctx = null): bool
+    {
+        $this->session->start();
+
+        return $this->isAuthenticated($ctx ?? RequestContext::fromGlobals());
+    }
+
+    /**
+     * Verify a submitted password (and CSRF token) from your own form and, on
+     * success, establish the session. Returns a LoginResult describing what to do
+     * next. If $ctx is omitted it is derived from the current request (for audit
+     * IP/User-Agent).
+     */
+    public function login(string $password, ?string $csrfToken, ?RequestContext $ctx = null): LoginResult
+    {
+        $this->session->start();
+
+        return $this->performLogin($password, $csrfToken, $ctx ?? RequestContext::fromGlobals());
+    }
+
+    /**
+     * Clear the session and return where to send the visitor next (the configured
+     * login path). Call this from your own logout route.
+     */
+    public function logout(?RequestContext $ctx = null): string
+    {
+        $this->session->start();
+        $ctx ??= RequestContext::fromGlobals();
+
+        if ($this->session->get(self::K_AUTH) === true) {
+            $this->record(AuditEventType::Logout, $ctx);
+        }
+        $this->session->flush();
+
+        return $this->config->loginPath;
+    }
+
+    // -- Login core (shared by managed + app flows) --------------------------
+
+    /**
+     * The single source of truth for an authentication attempt: throttle, CSRF,
+     * verify, session establishment, and audit. Both the managed route handler
+     * and the public login() method go through here.
+     */
+    private function performLogin(string $password, ?string $csrfToken, RequestContext $ctx): LoginResult
     {
         if (($until = $this->throttle->lockedUntil(self::THROTTLE_ID)) !== null) {
             $this->record(AuditEventType::LoginFailed, $ctx, ['blocked_by_lockout' => 1]);
 
-            return $this->locked($ctx, $until);
+            return LoginResult::locked($until, $this->lockMessage($until));
         }
 
-        if (!$this->csrf->validate($ctx->input(self::FIELD_CSRF))) {
+        if (!$this->csrf->validate($csrfToken)) {
             $this->record(AuditEventType::CsrfFailed, $ctx);
             // Rotate so the re-rendered form carries a fresh, valid token.
             $this->csrf->rotate();
 
-            return $this->challenge($ctx, status: 400, error: 'Your session expired. Please try again.');
+            return LoginResult::failure('Your session expired. Please try again.', 'bad_csrf');
         }
-
-        $password = (string) $ctx->input(self::FIELD_PASSWORD, '');
 
         if ($this->verifier->verify($password)) {
             $this->throttle->clear(self::THROTTLE_ID);
@@ -215,11 +299,9 @@ final class Gateway
             }
             $this->session->forget(self::K_INTENDED);
 
-            // Fire after regenerate() so the sid fingerprint reflects the new session.
             $this->record(AuditEventType::LoginSucceeded, $ctx);
 
-            // 303 so a refresh of the destination does not re-POST the password.
-            return GateResult::redirect($target, 303);
+            return LoginResult::success($target);
         }
 
         $this->throttle->hit(self::THROTTLE_ID);
@@ -228,12 +310,36 @@ final class Gateway
             $this->record(AuditEventType::LoginFailed, $ctx);
             $this->record(AuditEventType::LockedOut, $ctx, ['retry_after' => max(1, $until - time())]);
 
-            return $this->locked($ctx, $until);
+            return LoginResult::locked($until, $this->lockMessage($until));
         }
 
         $this->record(AuditEventType::LoginFailed, $ctx);
 
-        return $this->challenge($ctx, status: 401, error: 'Incorrect password.');
+        return LoginResult::failure('Incorrect password.');
+    }
+
+    /** Managed-mode adapter: run the login core and translate to a GateResult. */
+    private function handleManagedLogin(RequestContext $ctx): GateResult
+    {
+        $result = $this->performLogin(
+            (string) $ctx->input(self::FIELD_PASSWORD, ''),
+            $ctx->input(self::FIELD_CSRF),
+            $ctx,
+        );
+
+        return match ($result->code) {
+            'ok' => GateResult::redirect((string) $result->redirectTo, 303),
+            'locked' => $this->locked($ctx, (int) $result->lockedUntil),
+            'bad_csrf' => $this->challenge($ctx, status: 400, error: $result->error),
+            default => $this->challenge($ctx, status: 401, error: $result->error),
+        };
+    }
+
+    private function lockMessage(int $until): string
+    {
+        $seconds = max(1, $until - time());
+
+        return sprintf('Too many attempts. Try again in %d second%s.', $seconds, $seconds === 1 ? '' : 's');
     }
 
     private function isAuthenticated(RequestContext $ctx): bool

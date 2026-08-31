@@ -3,6 +3,5 @@
 /.phpunit.cache/
 /.phpunit.result.cache
 examples/**/vendor/
-
-install
-cerberus-demo
+tests
+phpunit.xml

@@ -1,0 +1,4522 @@
+#!/usr/bin/env bash
+#
+# Self-contained installer for CerberusWeb (devinci-it/cerberus-web).
+# Recreates the full package from embedded heredocs — no download needed.
+#
+# Usage:
+#   ./install.sh [target-dir] [--with-demo]
+#
+#   target-dir   where the package goes (default: ./cerberus-web)
+#   --with-demo  also write the example MVC app to ./cerberus-demo
+#
+# After install:  cd <target> && composer install && vendor/bin/cerberus hash
+
+set -euo pipefail
+
+TARGET="./cerberus-web"
+DEMO_TARGET="./cerberus-demo"
+WITH_DEMO=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --with-demo) WITH_DEMO=1 ;;
+    -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) echo "Unknown option: $arg" >&2; exit 2 ;;
+    *) TARGET="$arg" ;;
+  esac
+done
+
+emit() {
+  local path="$1"
+  mkdir -p "$(dirname "$path")"
+  cat > "$path"
+}
+
+echo "Writing CerberusWeb package to $TARGET ..."
+mkdir -p "$TARGET"
+
+emit "$TARGET/.gitignore" << 'CERBERUS_EOF'
+/vendor/
+/composer.lock
+/.phpunit.cache/
+/.phpunit.result.cache
+examples/**/vendor/
+CERBERUS_EOF
+
+emit "$TARGET/LICENSE" << 'CERBERUS_EOF'
+MIT License
+
+Copyright (c) 2026 Vincent De Torres
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+CERBERUS_EOF
+
+emit "$TARGET/QUICKSTART.md" << 'CERBERUS_EOF'
+# CerberusWeb — Quick Start
+
+A step-by-step walkthrough for wiring CerberusWeb into a consumer app. By the end
+you'll have a working app sitting behind a password login, with a verified
+request flow you can reproduce.
+
+Two tracks:
+
+- **Track A — Standalone** for a plain-PHP or hand-rolled MVC app (one line in
+  your front controller). Start here if unsure.
+- **Track B — PSR-15** for a Slim / Mezzio / Laminas app.
+
+A runnable example lives in [`examples/standalone/`](examples/standalone) — the
+snippets below mirror it.
+
+---
+
+## Prerequisites
+
+- PHP **8.1+** (`php -v`)
+- Composer (`composer --version`)
+- An existing PHP app with a single front controller (e.g. `public/index.php`).
+  If you don't have one, the example app is a complete minimal target.
+
+---
+
+## Track A — Standalone (plain PHP / custom MVC)
+
+### Step 1 — Install
+
+From your app's root:
+
+```bash
+composer require devinci-it/cerberus-web
+```
+
+Not on Packagist yet? Add the repo to your app's `composer.json` first, then
+require it:
+
+```json
+{
+    "repositories": [
+        { "type": "vcs", "url": "https://github.com/devinci-it/cerberus-web" }
+    ]
+}
+```
+
+```bash
+composer require devinci-it/cerberus-web:dev-main
+```
+
+### Step 2 — Generate a password hash
+
+```bash
+vendor/bin/cerberus hash
+```
+
+It prompts for a password (input hidden) and prints a hash, e.g.:
+
+```
+$2y$10$nkE3lwE8Ak6jWIqweG.bj.RC2kao5ZGBCWj9Q414ZJXWSyQZxM9j2
+```
+
+The app only ever stores this hash — never the plaintext. You can also pass the
+password inline for scripting: `vendor/bin/cerberus hash 'my-password'`.
+
+### Step 3 — Provide the hash to the app
+
+Keep the secret out of source control by putting it in the environment. For
+local dev:
+
+```bash
+export GATEWAY_PASSWORD_HASH='$2y$10$nkE3lwE8Ak6jWIqweG.bj...'
+```
+
+In production, set it the way your host does env vars (systemd unit, Apache
+`SetEnv`, `.env` loader, container env, etc.). The published config reads this
+variable by default.
+
+### Step 4 — Publish and review the config
+
+```bash
+vendor/bin/cerberus publish config
+```
+
+This writes `config/gateway.php`. Open it and confirm two things:
+
+- `except` lists your **asset directories and health checks** so the login page
+  can load its own styles and monitors keep working. Defaults cover
+  `/assets/**`, `/css/**`, `/js/**`, `/favicon.ico`, `/robots.txt`, `/health`.
+- On an **HTTPS** site, set `cookie_params => ['secure' => true, ...]`.
+
+Everything else has a working default; the full table is in the
+[README](README.md#configuration-reference).
+
+### Step 5 — Add one line to your front controller
+
+At the **very top** of `public/index.php`, before any output and before your
+router runs:
+
+```php
+<?php
+require __DIR__ . '/../vendor/autoload.php';
+
+use DevinciIT\CerberusWeb\Gateway;
+
+// Not authenticated → emits the login page (or a redirect) and exits.
+// Authenticated → returns, and your app continues normally.
+Gateway::protect(__DIR__ . '/../config/gateway.php');
+
+// ---- your existing bootstrap / routing continues below ----
+```
+
+That's the whole integration. You do **not** create routes for `/gateway` or
+`/gateway/logout` — CerberusWeb intercepts those itself.
+
+### Step 6 — Run it and log in
+
+Serve the app (built-in server shown; use your normal setup in production):
+
+```bash
+GATEWAY_PASSWORD_HASH='...your hash...' php -S 127.0.0.1:8000 -t public
+```
+
+Open `http://127.0.0.1:8000/`. You'll see the login page. Enter the password
+from Step 2. On success you're sent to the page you originally requested (or the
+`redirect_after_login` fallback), and normal browsing works from there.
+
+Here is the actual request sequence, verified against a live server:
+
+| # | Request | Result |
+|---|---------|--------|
+| 1 | `GET /secret` (no session) | `401` — login page rendered |
+| 2 | `POST /gateway` wrong password | `401` — "Incorrect password." |
+| 3 | `POST /gateway` correct password | `303` redirect to `/secret` (your original destination) |
+| 4 | `GET /secret` (with session cookie) | `200` — your app |
+| 5 | `GET /gateway/logout` | `302` redirect to `/gateway`; session cleared |
+| 6 | `GET /secret` again | `401` — challenged again |
+| 7 | `GET /health` (exempt, no session) | `200` — open |
+
+### Step 7 — Log out
+
+Link anywhere in your app to the logout path:
+
+```html
+<a href="/gateway/logout">Log out</a>
+```
+
+It clears the session and bounces to the login page.
+
+---
+
+## Track B — PSR-15 (Slim example)
+
+### Step 1 — Install
+
+```bash
+composer require devinci-it/cerberus-web
+```
+
+Make sure a PSR-7/PSR-17 implementation is present. Slim ships one; if not:
+`composer require nyholm/psr7`.
+
+### Step 2–4 — Same as Track A
+
+Generate the hash (`vendor/bin/cerberus hash`), export
+`GATEWAY_PASSWORD_HASH`, and publish/review the config.
+
+### Step 5 — Add the middleware
+
+```php
+use DevinciIT\CerberusWeb\Config;
+use DevinciIT\CerberusWeb\Gateway;
+use DevinciIT\CerberusWeb\Http\PsrGatewayMiddleware;
+use Nyholm\Psr7\Factory\Psr17Factory;
+
+$config  = Config::fromArray(require __DIR__ . '/../config/gateway.php');
+$gateway = new Gateway($config);
+$factory = new Psr17Factory();
+
+// Add near the TOP of the pipeline so it runs before your routes.
+$app->add(new PsrGatewayMiddleware($gateway, $factory, $factory));
+
+// Slim: enable body parsing so the login POST can read the password.
+$app->addBodyParsingMiddleware();
+```
+
+Order matters: the gateway must run before your route handlers, and body
+parsing must run before the gateway (otherwise the submitted password is
+invisible). On "allow" the middleware passes the request through untouched.
+
+---
+
+## Verifying it works (optional curl walkthrough)
+
+With the server from Step 6 running, this reproduces the table above using a
+cookie jar:
+
+```bash
+B=http://127.0.0.1:8000
+J=cookies.txt
+
+# 1. Unauthenticated request → 401 + login form
+curl -s -c "$J" -o login.html -w "GET /secret -> %{http_code}\n" "$B/secret"
+
+# 2. Pull the CSRF token out of the form
+CSRF=$(grep -o '_pwgw_csrf" value="[a-f0-9]*' login.html | grep -o '[a-f0-9]\{16,\}')
+
+# 3. Log in (use your real password)
+curl -s -b "$J" -c "$J" -o /dev/null -D - \
+  --data-urlencode "password=letmein" \
+  --data-urlencode "_pwgw_csrf=$CSRF" "$B/gateway" | grep -i '^location'
+
+# 4. Authenticated request → 200
+curl -s -b "$J" -o /dev/null -w "GET /secret (authed) -> %{http_code}\n" "$B/secret"
+
+# 5. Log out
+curl -s -b "$J" -c "$J" -o /dev/null -w "logout -> %{http_code}\n" "$B/gateway/logout"
+```
+
+The CSRF token is required on the login POST — a request without it gets `400`,
+by design.
+
+---
+
+## Common issues
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| Login page has no styling; CSS 404s | Asset path isn't exempt | Add your asset dir to `except`, e.g. `/assets/**`. |
+| Redirect loop or "session expired" on every submit | Output sent before `Gateway::protect()` | Move the `protect()` call above **all** output, including whitespace before `<?php`. |
+| Login POST always says "Incorrect password" with the right password (PSR-15) | Body not parsed | Add body-parsing middleware **before** the gateway. |
+| Everyone shares one login; can't tell who | By design — this is a shared-password gate, not per-user auth | Use real authentication if you need identity. |
+| Password change didn't log existing users out | Sessions persist until they expire | Set `absolute_timeout` to force periodic re-auth. |
+| Not locked out after many wrong guesses from a script | Bundled throttle is session-scoped | See the throttle caveat below. |
+
+---
+
+## Before production
+
+Two things from the [Security notes](README.md#security-notes) that matter most
+for a first deploy:
+
+1. **Serve over TLS** and set `cookie_params => ['secure' => true, 'httponly' =>
+   true, 'samesite' => 'Lax']`. A shared password over plain HTTP is exposed on
+   the wire.
+2. **The bundled throttle is a speed bump, not a wall** — it keys off the
+   session, so a client that discards its cookie between attempts is never
+   locked. For anything internet-facing, implement `ThrottleInterface` against a
+   persistent, IP-keyed store, or put a WAF / fail2ban in front.
+
+---
+
+## Next steps
+
+- [Configuration reference](README.md#configuration-reference) — every option.
+- [Route gatekeeping](README.md#route-gatekeeping) — protect only some paths,
+  path-pattern syntax.
+- [Extension points](README.md#extension-points) — custom session store,
+  throttle, password verifier, or login view.
+- [Publishing to Packagist](README.md#publishing-to-packagist).
+CERBERUS_EOF
+
+emit "$TARGET/README.md" << 'CERBERUS_EOF'
+# cerberus-web
+
+A framework-neutral PHP password gate. Put a whole app — or a chosen set of
+routes — behind a single shared-password login, with no user table and no
+framework lock-in.
+
+It ships two adapters over one decision engine:
+
+- **Standalone gate** — one line at the top of a front controller. Fits a
+  hand-rolled MVC app.
+- **PSR-15 middleware** — drop into a Slim / Mezzio / Laminas pipeline.
+
+The engine itself never touches superglobals or PSR interfaces, so the two
+adapters stay thin and you can add your own.
+
+> New here? Follow the step-by-step [Quick Start](QUICKSTART.md). Runnable
+> examples live in [`examples/standalone/`](examples/standalone) (one-line
+> gating) and [`examples/custom-login/`](examples/custom-login) (your own
+> login form and logout).
+
+---
+
+## What it is (and what it is not)
+
+**It is** a gatekeeper: a shared password that unlocks access, remembered in the
+session. Good for staging sites, internal tools, client previews, "coming soon"
+pages, or wrapping a legacy app you do not want to rewrite auth for.
+
+**It is not** a user-authentication system. There are no accounts, roles, or
+per-user identity — only "does this visitor know the password." If you need
+real accounts, this is the wrong tool. You *can* issue several passwords (see
+[Multiple passwords](#multiple-passwords)), but that is coarse access control,
+not identity.
+
+Security posture is stated plainly in [Security notes](#security-notes). Read
+that section before shipping — in particular the throttle caveat and the
+requirement to run behind TLS.
+
+---
+
+## Requirements
+
+- PHP **8.1+**
+- For the PSR-15 adapter only: a PSR-7/PSR-17 implementation
+  (e.g. `nyholm/psr7`) — your framework almost certainly already provides one.
+
+The PSR *interface* packages (`psr/http-message`, `psr/http-server-middleware`,
+`psr/http-server-handler`) are pulled in as dependencies. They are
+interface-only with zero runtime weight, which is why the PSR-15 adapter works
+out of the box while the standalone path stays framework-free.
+
+---
+
+## Installation
+
+Once published to Packagist:
+
+```bash
+composer require devinci-it/cerberus-web
+```
+
+Until then (or for a private fork), point Composer at the repository directly by
+adding this to the consuming app's `composer.json`:
+
+```json
+{
+    "repositories": [
+        { "type": "vcs", "url": "https://github.com/devinci-it/cerberus-web" }
+    ],
+    "require": {
+        "devinci-it/cerberus-web": "dev-main"
+    }
+}
+```
+
+Then `composer update devinci-it/cerberus-web`.
+
+---
+
+## Quick start (about 5 minutes)
+
+### 1. Generate a password hash
+
+```bash
+vendor/bin/cerberus hash
+# → prompts for a password, prints a bcrypt/argon2 digest
+```
+
+Passwords are never stored in plaintext. The gate only ever sees a
+`password_hash()` digest.
+
+### 2. Provide the hash
+
+Prefer an environment variable so the secret stays out of version control:
+
+```bash
+export GATEWAY_PASSWORD_HASH='$2y$10$...the digest from step 1...'
+```
+
+### 3. Publish the config
+
+```bash
+vendor/bin/cerberus publish config
+# → writes config/gateway.php (reads GATEWAY_PASSWORD_HASH by default)
+```
+
+### 4. Gate your app
+
+At the very top of your front controller (e.g. `public/index.php`), before any
+output and before routing:
+
+```php
+<?php
+require __DIR__ . '/../vendor/autoload.php';
+
+use DevinciIT\CerberusWeb\Gateway;
+
+// If the visitor is not authenticated, this emits the login page (or a
+// redirect) and exits. If they are, it returns and your app runs normally.
+Gateway::protect(__DIR__ . '/../config/gateway.php');
+
+// ... your existing router / bootstrap continues here ...
+```
+
+That is the whole integration for a classic MVC app. There is an equivalent
+one-line helper, `gateway_protect(...)`, if you prefer functions.
+
+---
+
+## Standalone usage in detail
+
+`Gateway::protect()` is the shortcut. If you want to inspect the decision before
+acting (logging, custom responses), drive the gate yourself:
+
+```php
+use DevinciIT\CerberusWeb\Gateway;
+use DevinciIT\CerberusWeb\Http\StandaloneGate;
+
+$gateway = Gateway::fromConfigFile(__DIR__ . '/../config/gateway.php');
+$gate = new StandaloneGate($gateway);
+
+$result = $gate->run();          // evaluate the current request
+
+if (!$result->isAllow()) {
+    // e.g. log the challenge, add headers, etc.
+    $gate->send($result);        // emit status + headers + body
+    exit;
+}
+
+// authenticated — continue
+```
+
+`$result` is a `GateResult` with `->decision` (an enum: `Allow`, `Challenge`,
+`Redirect`, `Locked`), `->statusCode`, `->headers`, `->body`, and
+`->redirectTo`.
+
+The gate handles three special paths for you: the login page (GET renders the
+form, POST processes the attempt) and the logout path. You do **not** add routes
+for these in your app — the gate intercepts them.
+
+---
+
+## PSR-15 usage (Slim example)
+
+```php
+use DevinciIT\CerberusWeb\Config;
+use DevinciIT\CerberusWeb\Gateway;
+use DevinciIT\CerberusWeb\Http\PsrGatewayMiddleware;
+use Nyholm\Psr7\Factory\Psr17Factory;
+
+$config  = Config::fromArray(require __DIR__ . '/../config/gateway.php');
+$gateway = new Gateway($config);
+$factory = new Psr17Factory();   // any PSR-17 factory
+
+$app->add(new PsrGatewayMiddleware($gateway, $factory, $factory));
+```
+
+Add it near the top of the pipeline so it runs before your route handlers. On
+`Allow` it delegates to the next handler untouched; otherwise it returns a
+PSR-7 response built from the `GateResult`.
+
+The middleware reads the parsed body via `ServerRequestInterface::getParsedBody()`,
+so make sure a body-parsing middleware runs before it (Slim's
+`addBodyParsingMiddleware()` does this) — otherwise the login POST cannot see the
+submitted password.
+
+---
+
+## Route gatekeeping
+
+Two modes, set via `mode` in config:
+
+| Mode | Behavior |
+|------|----------|
+| `protect_all` (default) | Everything is gated **except** paths in `except`. |
+| `protect_listed` | Only paths in `only` are gated; everything else is open. |
+
+`except` is honored in **both** modes — it is the always-open list. Put your
+asset directories and health checks there so the login page can load its own
+styles and monitors keep working.
+
+### Path patterns
+
+Patterns in `only` and `except` support three styles:
+
+| Style | Example | Matches |
+|-------|---------|---------|
+| Exact | `/health` | only `/health` |
+| Glob (single segment) | `/assets/*` | `/assets/app.css`, not `/assets/img/logo.png` |
+| Glob (cross segment) | `/assets/**` | `/assets/img/logo.png` too |
+| Regex | `#^/api/v\d+/#` | any pattern wrapped in `#...#`, used verbatim |
+
+Matching is on the path only (query string stripped) and is case-sensitive. A
+trailing slash is ignored, so `/admin` and `/admin/` are equivalent.
+
+Example — gate the admin area only, leave the public site open:
+
+```php
+'mode' => Config::MODE_PROTECT_LISTED,
+'only' => ['/admin', '/admin/**'],
+```
+
+---
+
+## Configuration reference
+
+Every key from the published `config/gateway.php`:
+
+| Key | Default | Purpose |
+|-----|---------|---------|
+| `hashes` | *(required)* | One `password_hash()` digest, or an array of them. A single string is accepted. |
+| `mode` | `protect_all` | `protect_all` or `protect_listed`. |
+| `only` | `[]` | Paths to gate in `protect_listed` mode. |
+| `except` | `[]` | Always-open paths (both modes). |
+| `login_path` | `/gateway` | Where the login form lives and posts to. |
+| `logout_path` | `/gateway/logout` | Hitting this clears the session and redirects to login. |
+| `redirect_after_login` | `/` | Fallback destination when no intended URL was captured. |
+| `use_intended_url` | `true` | Send the visitor back to the page they first requested. |
+| `idle_timeout` | `0` | Seconds of inactivity before re-auth. `0` disables. |
+| `absolute_timeout` | `0` | Max session age in seconds before re-auth. `0` disables. |
+| `max_attempts` | `5` | Failed attempts before lockout. |
+| `lock_seconds` | `300` | Lockout duration. |
+| `decay_seconds` | `900` | Window over which failed attempts are counted. |
+| `session_name` | `pwgw_session` | Session cookie name (kept separate from your app's). |
+| `cookie_params` | `[]` | Passed to `session_set_cookie_params()`. Set `secure => true` on HTTPS. |
+| `title` / `heading` / `message` | — | Login page copy. |
+| `view_path` | `null` | Absolute path to a custom login template. |
+
+---
+
+## Helper functions
+
+Autoloaded (no import needed):
+
+```php
+gateway_protect($config);          // === Gateway::protect($config)
+$hash = gateway_hash('secret');    // === Hasher::make('secret')
+```
+
+`$config` accepts a `Config` object, a config array, or a path to a config file.
+
+---
+
+## CLI reference
+
+`vendor/bin/cerberus`:
+
+| Command | Does |
+|---------|------|
+| `hash [password]` | Print a `password_hash()` digest. Prompts (hidden) if no argument. |
+| `verify <hash>` | Prompt for a password and report MATCH / NO MATCH. |
+| `publish [dir]` | Copy the default config to `<dir>/gateway.php` (won't overwrite). |
+| `help` | Usage. |
+
+---
+
+## Multiple passwords
+
+Set several hashes to issue distinct passwords (e.g. one per contractor) without
+a database:
+
+```php
+'hashes' => [
+    getenv('GATEWAY_PASSWORD_ADMIN'),
+    getenv('GATEWAY_PASSWORD_VENDOR'),
+],
+```
+
+Any one of them unlocks access. Note this is not identity — the gate does not
+record *which* password was used. If you need to know who logged in, you need
+real per-user auth, not this.
+
+---
+
+## Extension points
+
+Everything swappable is an interface in `src/Contracts`. Pass your own
+implementations to the `Gateway` constructor:
+
+```php
+$gateway = new Gateway(
+    config: $config,
+    session:  $myRedisSessionStore,   // SessionStoreInterface
+    verifier: $myDbPasswordVerifier,  // PasswordVerifierInterface
+    throttle: $myIpThrottle,          // ThrottleInterface
+);
+```
+
+- **`SessionStoreInterface`** — where auth state lives. Default:
+  `NativeSessionStore` (`$_SESSION`, namespaced so it never collides with your
+  app). Implement it for Redis, a DB, or a signed cookie.
+- **`PasswordVerifierInterface`** — how a submitted password is checked.
+  Default: `Hasher` (static hash list). Implement it to pull hashes from a DB.
+- **`ThrottleInterface`** — brute-force limiting. Default: `SessionThrottle`
+  (see the caveat below). Implement it against a persistent, IP-keyed store for
+  real protection.
+
+### Custom login view
+
+Point `view_path` at your own template. It receives these variables:
+`$title`, `$heading`, `$message`, `$error` (string|null), `$csrfToken`,
+`$csrfField` (a ready-made hidden input — echo it raw), `$action` (the login
+path), `$fieldName` (the password input name), and `$lockedUntil` (int|null).
+
+The form **must** POST to `$action` and include `$csrfField` and an input named
+`$fieldName`, or logins will not go through. Escape everything else yourself
+(the bundled view uses `htmlspecialchars`).
+
+---
+
+## Publishing to Packagist
+
+1. Push the package to a public GitHub repo (the `name` in `composer.json`,
+   `devinci-it/cerberus-web`, should match `vendor/package`).
+2. Tag a release using semver: `git tag v0.1.0 && git push --tags`. Packagist
+   reads versions from tags.
+3. At <https://packagist.org>, "Submit" and paste the repo URL.
+4. Set up the **GitHub App** integration (or the webhook Packagist suggests) so
+   new tags auto-update the package. Without it, Packagist only refreshes on a
+   manual "Update".
+
+After that, `composer require devinci-it/cerberus-web` works for everyone,
+and you can drop the `repositories` block from consuming apps.
+
+---
+
+## Auditing
+
+The gateway can record every security-relevant event: login success and
+failure, CSRF failure, lockout, logout, and session expiry (and, optionally,
+challenges — unauthenticated hits on protected paths). It's **off by default**;
+enable it with a path and you get JSON Lines you can grep, tail, or feed into a
+pipeline.
+
+```php
+'audit' => [
+    'enabled' => true,
+    'path' => __DIR__ . '/../storage/logs/cerberus-audit.log',
+    'log_ip' => true,
+    'log_user_agent' => true,
+    'log_challenges' => false, // true also records unauth hits on protected paths (noisy)
+],
+```
+
+Sample output (one JSON object per line):
+
+```json
+{"ts":"2026-07-25T18:04:12Z","event":"login.failed","method":"POST","path":"/gateway","ip":"203.0.113.5","ua":"Mozilla/5.0","sid":"da4ec3358a10c9b0"}
+{"ts":"2026-07-25T18:04:12Z","event":"login.succeeded","method":"POST","path":"/gateway","ip":"203.0.113.5","ua":"Mozilla/5.0","sid":"da4ec3358a10c9b0"}
+{"ts":"2026-07-25T18:04:12Z","event":"login.locked_out","method":"POST","path":"/gateway","ip":"198.51.100.9","ua":"curl/8.4","sid":"7c351c3ca3e9548e","ctx_retry_after":300}
+```
+
+Event types: `login.succeeded`, `login.failed`, `login.csrf_failed`,
+`login.locked_out`, `session.logout`, `session.expired`, `access.challenged`.
+
+What is and isn't logged, and why:
+
+- **Never logged:** the password, the CSRF token, or the password hash.
+- **Session id → fingerprint.** `sid` is a truncated SHA-256 of the session id,
+  not the id itself. You can correlate an attacker's attempts across a session
+  without the log becoming a session-hijacking tool if it leaks.
+- **IP is `REMOTE_ADDR` only.** `X-Forwarded-For` is spoofable and is **not**
+  trusted. Behind a reverse proxy or load balancer, `REMOTE_ADDR` is the proxy;
+  to log the real client, resolve it yourself (from a header your proxy sets and
+  overwrites) and construct `RequestContext` with the resolved `clientIp`, or
+  configure the proxy to rewrite `REMOTE_ADDR`. Turn IP logging off with
+  `'log_ip' => false`.
+- **Failure handling.** The file logger never throws — a failing audit sink must
+  not take your app down. If it can't write, it falls back to PHP's `error_log`.
+- **Rotation is yours.** It only appends; wire up `logrotate` or equivalent.
+
+### Sending events to an existing logger
+
+If your app already runs a PSR-3 logger (Monolog, etc.), route gateway events
+into it instead of a file. `psr/log` is a suggested dependency; install it, then
+pass the adapter to the `Gateway`:
+
+```php
+use DevinciIT\CerberusWeb\Audit\Psr3AuditLogger;
+
+$gateway = new Gateway($config, audit: new Psr3AuditLogger($yourPsr3Logger));
+```
+
+Failures and lockouts log at `warning`, everything else at `info`.
+
+### A custom sink
+
+Implement `AuditLoggerInterface` (one method, `log(AuditEvent $event): void`)
+for anything else — a database table, syslog, an HTTP forwarder. Keep the
+"never throw" contract.
+
+---
+
+## Custom login & logout (app mode)
+
+There are two levels of login customization:
+
+**Just restyle the form** — keep the gateway owning the `/gateway` route and point
+`view_path` at your own template (see [Custom login view](#custom-login-view)).
+Least work; the gateway still renders and processes.
+
+**Own the login page and handling yourself** — set `login_mode => 'app'`. Now the
+gateway does **not** touch your login/logout routes. Instead:
+
+- `Gateway::protect()` (and the PSR middleware) **redirect** unauthenticated
+  visitors to `login_path` instead of rendering a form.
+- You render your own form, and you process the submission by calling
+  `login()` / `logout()` and reading the result.
+
+This is the mode to use when you have a custom form embedded in your app's chrome
+and want to process its input yourself.
+
+### Wiring it
+
+Config:
+
+```php
+'login_mode'  => Config::LOGIN_APP,
+'login_path'  => '/login',    // your route
+'logout_path' => '/logout',   // your route
+```
+
+Front controller — build the gateway once, protect, then own the routes:
+
+```php
+$gate = gateway(__DIR__ . '/../config/gateway.php');   // helper: reusable Gateway
+
+// Protect everything. In app mode this REDIRECTS protected paths to /login.
+(new DevinciIT\CerberusWeb\Http\StandaloneGate($gate))->handle();
+
+// GET /login — render YOUR form:
+$token    = $gate->csrfToken();      // embed this in a hidden field (any name)
+$intended = $gate->intendedUrl();    // where they were headed, if you want to show it
+// ... echo your own HTML form that POSTs to /login ...
+
+// POST /login — process YOUR form's input and hand it to the gateway:
+$result = $gate->login($_POST['secret'] ?? '', $_POST['token'] ?? null);
+if ($result->authenticated) {
+    header('Location: ' . $result->redirectTo, true, 303);   // -> intended or redirect_after_login
+} elseif ($result->isLocked()) {
+    // too many attempts; $result->retryAfter() seconds remaining
+    // re-render form with $result->error, inputs disabled
+} else {
+    // re-render form with $result->error ("Incorrect password." / session-expired)
+}
+
+// GET /logout — clear and bounce:
+header('Location: ' . $gate->logout(), true, 303);
+```
+
+The field names are entirely yours — whatever you name the password and token
+inputs, you pass those values to `login()`. The gateway still does the CSRF check,
+password verification, throttling, session establishment, session-fixation
+defense, intended-URL return, and auditing; you only own the markup and the
+routing.
+
+A complete runnable version is in
+[`examples/custom-login/`](examples/custom-login).
+
+### `LoginResult`
+
+`login()` returns a `LoginResult`:
+
+| Property / method | Meaning |
+|-------------------|---------|
+| `authenticated` | `true` → send them to `redirectTo` |
+| `redirectTo` | destination on success (intended URL, else `redirect_after_login`) |
+| `error` | display message on failure |
+| `isLocked()` / `lockedUntil` / `retryAfter()` | throttle state |
+| `code` | machine-readable: `ok`, `bad_csrf`, `bad_password`, `locked` |
+
+### Helper functions
+
+Autoloaded, no import needed. All accept a `Config`, a config array, or a config
+file path.
+
+| Helper | Purpose |
+|--------|---------|
+| `gateway($config)` | Build a reusable `Gateway` — the entry point for the calls below. |
+| `gateway_protect($config)` | Front-controller one-liner (protect + exit on deny). |
+| `gateway_hash($plaintext)` | Generate a `password_hash()` digest. |
+| `gateway_csrf($config)` | CSRF token for your form. |
+| `gateway_login($config, $password, $csrf)` | Process a submission → `LoginResult`. |
+| `gateway_logout($config)` | Clear session → returns where to redirect. |
+| `gateway_check($config)` | Is the current visitor authenticated? |
+
+The single-call wrappers (`gateway_login`, etc.) rebuild the gateway each time,
+which is fine for a one-off. In a controller that calls several methods per
+request, prefer `gateway($config)` once and reuse the object.
+
+---
+
+## Security notes
+
+Read these before putting this in front of anything that matters.
+
+- **Run behind TLS.** A shared password sent over plain HTTP is exposed on the
+  wire. Set `cookie_params => ['secure' => true, 'httponly' => true, 'samesite'
+  => 'Lax']` so the session cookie is HTTPS-only.
+- **The bundled throttle is a speed bump, not a wall.** `SessionThrottle` keys
+  off the session, so an attacker who discards the cookie between attempts is
+  never locked out. It stops casual guessing and honest fat-fingering, nothing
+  more. For anything internet-facing, implement `ThrottleInterface` against a
+  persistent, IP-keyed store — or put a WAF / fail2ban in front.
+- **This is one shared secret.** Anyone with the password has full access, and
+  there is no per-user revocation short of rotating the hash (which logs
+  everyone out). That is the intended trade-off for a gate; if it is not
+  acceptable, use real auth.
+- **CSRF and session fixation are handled.** The login form carries a
+  per-session CSRF token checked with `hash_equals()`, and the session ID is
+  regenerated on successful login.
+- **Rotating the password** means generating a new hash and updating config/env.
+  Existing sessions stay valid until they expire (set `absolute_timeout` if you
+  want rotation to force re-auth).
+
+---
+
+## Testing
+
+```bash
+composer install
+vendor/bin/phpunit
+```
+
+The suite in `tests/GatewayTest.php` runs the full request lifecycle against an
+in-memory session store: challenge, exempt paths, CSRF rejection, wrong/right
+password, intended-URL redirect, session regeneration, logout, throttle lockout,
+`protect_listed` mode, and timeout expiry.
+
+---
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+CERBERUS_EOF
+
+emit "$TARGET/bin/cerberus" << 'CERBERUS_EOF'
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Password gateway CLI.
+ *
+ *   cerberus hash [password]     Generate a password_hash() digest.
+ *   cerberus verify <hash>       Check a password against a hash (prompts).
+ *   cerberus publish <dir>       Copy the default config into <dir>/gateway.php.
+ *   cerberus help                Show this help.
+ *
+ * Works both from vendor/bin/cerberus (installed) and from a checkout.
+ */
+
+(static function (array $argv): int {
+    foreach ([__DIR__ . '/../vendor/autoload.php', __DIR__ . '/../../../autoload.php'] as $auto) {
+        if (is_file($auto)) {
+            require $auto;
+            break;
+        }
+    }
+
+    $command = $argv[1] ?? 'help';
+
+    $prompt = static function (string $label): string {
+        fwrite(STDOUT, $label);
+        $isTty = function_exists('stream_isatty') && @stream_isatty(STDIN);
+        if ($isTty && function_exists('shell_exec') && stripos(PHP_OS, 'WIN') === false) {
+            @shell_exec('stty -echo');
+            $value = rtrim((string) fgets(STDIN), "\n");
+            @shell_exec('stty echo');
+            fwrite(STDOUT, "\n");
+        } else {
+            $value = rtrim((string) fgets(STDIN), "\n");
+        }
+
+        return $value;
+    };
+
+    switch ($command) {
+        case 'hash':
+            $password = $argv[2] ?? $prompt('Password to hash: ');
+            if ($password === '') {
+                fwrite(STDERR, "No password provided.\n");
+
+                return 1;
+            }
+            $hash = \DevinciIT\CerberusWeb\Support\Hasher::make($password);
+            fwrite(STDOUT, $hash . "\n");
+            fwrite(STDERR, "\nAdd this to your config 'hashes' array, or export it:\n");
+            fwrite(STDERR, "  export GATEWAY_PASSWORD_HASH='" . $hash . "'\n");
+
+            return 0;
+
+        case 'verify':
+            $hash = $argv[2] ?? '';
+            if ($hash === '') {
+                fwrite(STDERR, "Usage: gateway verify <hash>\n");
+
+                return 1;
+            }
+            $password = $prompt('Password to check: ');
+            $ok = password_verify($password, $hash);
+            fwrite(STDOUT, ($ok ? "MATCH" : "NO MATCH") . "\n");
+
+            return $ok ? 0 : 1;
+
+        case 'publish':
+            $dir = $argv[2] ?? getcwd();
+            $src = __DIR__ . '/../config/gateway.php';
+            $dest = rtrim((string) $dir, '/') . '/gateway.php';
+            if (!is_dir((string) $dir)) {
+                fwrite(STDERR, "Target directory does not exist: {$dir}\n");
+
+                return 1;
+            }
+            if (is_file($dest)) {
+                fwrite(STDERR, "Refusing to overwrite existing file: {$dest}\n");
+
+                return 1;
+            }
+            if (!copy($src, $dest)) {
+                fwrite(STDERR, "Failed to copy config to {$dest}\n");
+
+                return 1;
+            }
+            fwrite(STDOUT, "Published config to {$dest}\n");
+
+            return 0;
+
+        case 'help':
+        default:
+            fwrite(STDOUT, <<<TXT
+            CerberusWeb CLI
+
+              cerberus hash [password]   Generate a password_hash() digest
+              cerberus verify <hash>     Check a password against a hash (prompts)
+              cerberus publish [dir]     Copy the default config into <dir>/gateway.php
+              cerberus help              Show this help
+
+            TXT);
+
+            return 0;
+    }
+})($argv);
+CERBERUS_EOF
+chmod +x "$TARGET/bin/cerberus"
+
+emit "$TARGET/composer.json" << 'CERBERUS_EOF'
+{
+    "name": "devinci-it/cerberus-web",
+    "description": "A framework-neutral PHP password gateway: protect any app (or selected routes) behind a shared-password login. Ships a standalone front-controller gate and a PSR-15 middleware.",
+    "type": "library",
+    "keywords": ["middleware", "password", "gateway", "psr-15", "auth", "gatekeeper", "mvc"],
+    "license": "MIT",
+    "authors": [
+        {
+            "name": "Vincent De Torres",
+            "homepage": "https://vdetorres.com"
+        }
+    ],
+    "require": {
+        "php": ">=8.1",
+        "psr/http-message": "^1.1 || ^2.0",
+        "psr/http-server-middleware": "^1.0",
+        "psr/http-server-handler": "^1.0"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^10.5"
+    },
+    "suggest": {
+        "nyholm/psr7": "A PSR-7/PSR-17 implementation, needed to use the PSR-15 middleware adapter with a slim/mezzio stack",
+        "psr/log": "Required only to route audit events to an existing PSR-3 logger via Audit\\Psr3AuditLogger"
+    },
+    "autoload": {
+        "psr-4": {
+            "DevinciIT\\CerberusWeb\\": "src/"
+        },
+        "files": [
+            "src/Support/helpers.php"
+        ]
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "DevinciIT\\CerberusWeb\\Tests\\": "tests/"
+        }
+    },
+    "bin": [
+        "bin/cerberus"
+    ],
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
+CERBERUS_EOF
+
+emit "$TARGET/config/gateway.php" << 'CERBERUS_EOF'
+<?php
+
+/**
+ * Password gateway configuration.
+ *
+ * Copy this file into your app (e.g. config/gateway.php) and point the gateway
+ * at it. Generate the hash with:  vendor/bin/cerberus hash
+ *
+ * Prefer supplying the hash via environment variable so it never lands in VCS.
+ */
+
+declare(strict_types=1);
+
+use DevinciIT\CerberusWeb\Config;
+
+return [
+    // One or more password_hash() digests. A single string is also accepted.
+    // Reading from the environment keeps the secret out of source control.
+    'hashes' => array_values(array_filter([
+        getenv('GATEWAY_PASSWORD_HASH') ?: null,
+    ])),
+
+    // protect_all  = everything is behind the gate except `except`
+    // protect_listed = only paths in `only` are behind the gate
+    'mode' => Config::MODE_PROTECT_ALL,
+
+    // 'managed' = the gateway owns the login/logout routes and renders the form.
+    // 'app'     = YOUR app owns those routes and the form; on a protected request
+    //             the gateway redirects to login_path instead of rendering, and
+    //             you call gateway($cfg)->login()/logout()/csrfToken() yourself.
+    'login_mode' => Config::LOGIN_MANAGED,
+
+    // Used only in protect_listed mode.
+    'only' => [
+        // '/admin/**',
+    ],
+
+    // Always reachable without a password. Add asset dirs and health checks so
+    // the login page can style itself and monitors keep working.
+    'except' => [
+        '/favicon.ico',
+        '/robots.txt',
+        '/assets/**',
+        '/css/**',
+        '/js/**',
+        '/health',
+    ],
+
+    // Where the login form and the logout link live.
+    'login_path' => '/gateway',
+    'logout_path' => '/gateway/logout',
+
+    // After login, send the visitor to the page they first requested; fall back
+    // to this when there is no remembered destination.
+    'redirect_after_login' => '/',
+    'use_intended_url' => true,
+
+    // Session lifetime, in seconds. 0 disables that check.
+    'idle_timeout' => 0,       // e.g. 1800 = log out after 30 min idle
+    'absolute_timeout' => 0,   // e.g. 43200 = force re-auth after 12 h
+
+    // Brute-force throttle (session-scoped; see docs for the caveat).
+    'max_attempts' => 5,
+    'lock_seconds' => 300,
+    'decay_seconds' => 900,
+
+    // Session cookie. For HTTPS sites set 'secure' => true.
+    'session_name' => 'pwgw_session',
+    'cookie_params' => [
+        'httponly' => true,
+        'samesite' => 'Lax',
+        'secure' => false,
+        'path' => '/',
+    ],
+
+    // Login page copy.
+    'title' => 'Restricted Area',
+    'heading' => 'This site is password protected',
+    'message' => 'Enter the access password to continue.',
+
+    // Absolute path to a custom login template, or null for the bundled one.
+    'view_path' => null,
+
+    // Audit logging. Off by default. When enabled with a path, security events
+    // (login success/failure, CSRF failure, lockout, logout, session expiry) are
+    // appended as JSON Lines. The password/token/hash are never logged; the
+    // session id is stored only as a truncated fingerprint. Rotation (logrotate)
+    // is your responsibility. To send events to an existing PSR-3 logger instead,
+    // pass an Audit\Psr3AuditLogger to the Gateway constructor.
+    'audit' => [
+        'enabled' => false,
+        'path' => __DIR__ . '/../storage/logs/cerberus-audit.log',
+        'log_ip' => true,            // REMOTE_ADDR only (X-Forwarded-For is not trusted)
+        'log_user_agent' => true,
+        'log_challenges' => false,   // set true to also record unauth hits on protected paths (noisy)
+    ],
+];
+CERBERUS_EOF
+
+emit "$TARGET/examples/custom-login/config/gateway.php" << 'CERBERUS_EOF'
+<?php
+declare(strict_types=1);
+
+use DevinciIT\CerberusWeb\Config;
+
+return [
+    'hashes' => array_values(array_filter([getenv('GATEWAY_PASSWORD_HASH') ?: null])),
+    'mode' => Config::MODE_PROTECT_ALL,
+    'login_mode' => Config::LOGIN_APP,   // <-- app owns the login/logout pages
+    'except' => ['/health', '/assets/**'],
+    'login_path' => '/login',            // your route
+    'logout_path' => '/logout',          // your route
+    'redirect_after_login' => '/',
+    'session_name' => 'custom_login_demo',
+    'cookie_params' => ['httponly' => true, 'samesite' => 'Lax', 'secure' => false, 'path' => '/'],
+];
+CERBERUS_EOF
+
+emit "$TARGET/examples/custom-login/public/index.php" << 'CERBERUS_EOF'
+<?php
+declare(strict_types=1);
+
+/**
+ * Custom (app-owned) login example. The gateway does NOT render or own the login
+ * page here — this front controller does. It shows the whole wiring:
+ *
+ *   1. Build the gateway once.
+ *   2. Protect the app — in 'app' mode this redirects protected paths to /login.
+ *   3. Own /login (GET renders your form, POST processes it via ->login()).
+ *   4. Own /logout (calls ->logout()).
+ */
+
+use DevinciIT\CerberusWeb\Http\StandaloneGate;
+
+$root = dirname(__DIR__);
+require $root . '/vendor/autoload.php';
+
+$config = $root . '/config/gateway.php';
+$gate = gateway($config);                 // helper: build a reusable Gateway
+
+// Protect every non-exempt path. In app mode this REDIRECTS to /login instead of
+// rendering a form. /login, /logout and exempt paths fall through to our routing.
+(new StandaloneGate($gate))->handle();
+
+$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+$path = rtrim(parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/', '/') ?: '/';
+
+$e = static fn (string $s): string => htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
+
+$renderLogin = static function (string $csrf, ?string $error = null, int $retryAfter = 0) use ($e): void {
+    http_response_code($error !== null ? 401 : 200);
+    header('Content-Type: text/html; charset=UTF-8');
+    $disabled = $retryAfter > 0 ? 'disabled' : '';
+    echo "<!doctype html><meta charset=utf-8><title>Sign in</title>";
+    echo "<h1>My custom login</h1>";
+    if ($error !== null) {
+        echo "<p style='color:#a12622'>" . $e($error) . "</p>";
+    }
+    // Your own markup. The only requirements: POST to your login_path, include
+    // the CSRF token, and send the password. Field names are YOUR choice —
+    // whatever you name them, pass those values to ->login().
+    echo "<form method='post' action='/login'>";
+    echo "  <input type='hidden' name='token' value='" . $e($csrf) . "'>";
+    echo "  <input type='password' name='secret' autofocus {$disabled}>";
+    echo "  <button {$disabled}>Enter</button>";
+    echo "</form>";
+};
+
+if ($path === '/login' && $method === 'GET') {
+    $renderLogin($gate->csrfToken());
+    return;
+}
+
+if ($path === '/login' && $method === 'POST') {
+    // Process YOUR form's input and emit it to the gateway.
+    $result = $gate->login($_POST['secret'] ?? '', $_POST['token'] ?? null);
+
+    if ($result->authenticated) {
+        header('Location: ' . $result->redirectTo, true, 303);
+        return;
+    }
+    // Re-render with the gateway's error (and a fresh CSRF token).
+    $renderLogin($gate->csrfToken(), $result->error, $result->retryAfter());
+    return;
+}
+
+if ($path === '/logout') {
+    header('Location: ' . $gate->logout(), true, 303);
+    return;
+}
+
+if ($path === '/health') {
+    header('Content-Type: application/json');
+    echo json_encode(['status' => 'ok']);
+    return;
+}
+
+// Protected content (only reached when authenticated).
+header('Content-Type: text/html; charset=UTF-8');
+echo "<!doctype html><meta charset=utf-8><title>Home</title>";
+echo "<h1>Signed in</h1><p>You reached <code>" . $e($path) . "</code>. <a href='/logout'>Log out</a></p>";
+CERBERUS_EOF
+
+emit "$TARGET/examples/standalone/config/gateway.php" << 'CERBERUS_EOF'
+<?php
+declare(strict_types=1);
+
+use DevinciIT\CerberusWeb\Config;
+
+return [
+    "hashes" => array_values(array_filter([getenv("GATEWAY_PASSWORD_HASH") ?: null])),
+    "mode"   => Config::MODE_PROTECT_ALL,
+    "except" => ["/assets/**", "/health"],
+    "login_path"  => "/gateway",
+    "logout_path" => "/gateway/logout",
+    "redirect_after_login" => "/",
+    "session_name" => "pwgw_session",
+    "cookie_params" => ["httponly" => true, "samesite" => "Lax", "secure" => false, "path" => "/"],
+    "title"   => "Demo — Restricted",
+    "heading" => "Demo app is password protected",
+    "message" => "Enter the access password to continue.",
+];
+CERBERUS_EOF
+
+emit "$TARGET/examples/standalone/public/index.php" << 'CERBERUS_EOF'
+<?php
+declare(strict_types=1);
+
+require __DIR__ . "/../vendor/autoload.php";
+
+use DevinciIT\CerberusWeb\Gateway;
+
+// Gate the whole app. Unauthenticated visitors get the login page and this
+// call exits; authenticated visitors fall through and the app runs.
+Gateway::protect(__DIR__ . "/../config/gateway.php");
+
+// ---- Everything below is your normal application ----
+$path = parse_url($_SERVER["REQUEST_URI"], PHP_URL_PATH);
+
+header("Content-Type: text/html; charset=UTF-8");
+echo "<!doctype html><meta charset=utf-8><title>Demo</title>";
+echo "<h1>Secret application</h1>";
+echo "<p>You are through the gate. Requested path: <code>" .
+     htmlspecialchars($path, ENT_QUOTES) . "</code></p>";
+echo "<p><a href=\"/gateway/logout\">Log out</a></p>";
+CERBERUS_EOF
+
+emit "$TARGET/phpunit.xml" << 'CERBERUS_EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="vendor/autoload.php"
+         colors="true"
+         cacheDirectory=".phpunit.cache">
+    <testsuites>
+        <testsuite name="cerberus-web">
+            <directory>tests</directory>
+        </testsuite>
+    </testsuites>
+    <source>
+        <include>
+            <directory>src</directory>
+        </include>
+    </source>
+</phpunit>
+CERBERUS_EOF
+
+emit "$TARGET/resources/views/login.php" << 'CERBERUS_EOF'
+<?php
+/**
+ * Default login view. Overridable via Config::viewPath.
+ *
+ * Variables in scope (all pre-escaped where they are interpolated below except
+ * where noted): $title, $heading, $message, $error, $csrfToken, $action,
+ * $fieldName, $csrfField, $lockedUntil.
+ *
+ * @var string      $title
+ * @var string      $heading
+ * @var string      $message
+ * @var string|null $error
+ * @var string      $csrfToken
+ * @var string      $action
+ * @var string      $fieldName
+ * @var string      $csrfField
+ * @var int|null    $lockedUntil
+ */
+$e = static fn (string $s): string => htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
+?><!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title><?= $e($title) ?></title>
+<style>
+    :root { color-scheme: light dark; }
+    * { box-sizing: border-box; }
+    body {
+        margin: 0; min-height: 100vh; display: grid; place-items: center;
+        font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        background: #f4f5f7; color: #1c1e21; padding: 24px;
+    }
+    .card {
+        width: 100%; max-width: 380px; background: #fff; border: 1px solid #e2e4e8;
+        border-radius: 10px; padding: 32px; box-shadow: 0 1px 3px rgba(0,0,0,.06);
+    }
+    h1 { font-size: 18px; margin: 0 0 6px; font-weight: 600; }
+    p.sub { margin: 0 0 20px; color: #6b7075; font-size: 14px; }
+    label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+    input[type=password] {
+        width: 100%; padding: 10px 12px; font-size: 15px; border: 1px solid #ccd0d5;
+        border-radius: 6px; background: #fff; color: inherit;
+    }
+    input[type=password]:focus { outline: 2px solid #3b5bdb; outline-offset: 0; border-color: #3b5bdb; }
+    button {
+        margin-top: 16px; width: 100%; padding: 10px 12px; font-size: 15px; font-weight: 600;
+        color: #fff; background: #1c1e21; border: 0; border-radius: 6px; cursor: pointer;
+    }
+    button:hover { background: #33373b; }
+    button:disabled { background: #9aa0a6; cursor: not-allowed; }
+    .error { margin: 0 0 16px; padding: 10px 12px; font-size: 13px; border-radius: 6px;
+        background: #fdecec; border: 1px solid #f5c2c2; color: #a12622; }
+    footer { margin-top: 20px; text-align: center; font-size: 12px; color: #9aa0a6; }
+    @media (prefers-color-scheme: dark) {
+        body { background: #16181c; color: #e4e6eb; }
+        .card { background: #1f2226; border-color: #2c3036; box-shadow: none; }
+        p.sub { color: #9aa0a6; }
+        input[type=password] { background: #16181c; border-color: #3a3f45; }
+        button { background: #e4e6eb; color: #16181c; }
+        button:hover { background: #cfd2d6; }
+        .error { background: #3a1e1e; border-color: #5c2a2a; color: #f5a3a3; }
+    }
+</style>
+</head>
+<body>
+    <div class="card">
+        <h1><?= $e($heading) ?></h1>
+        <p class="sub"><?= $e($message) ?></p>
+
+        <?php if ($error !== null && $error !== ''): ?>
+            <div class="error" role="alert"><?= $e($error) ?></div>
+        <?php endif; ?>
+
+        <form method="post" action="<?= $e($action) ?>" autocomplete="off">
+            <?= $csrfField /* pre-built hidden input, safe */ ?>
+            <label for="pwgw-pass">Password</label>
+            <input
+                id="pwgw-pass"
+                type="password"
+                name="<?= $e($fieldName) ?>"
+                autofocus
+                <?= $lockedUntil !== null ? 'disabled' : '' ?>
+            >
+            <button type="submit" <?= $lockedUntil !== null ? 'disabled' : '' ?>>
+                <?= $lockedUntil !== null ? 'Locked' : 'Unlock' ?>
+            </button>
+        </form>
+
+        <footer>Protected by devinci-it/cerberus-web</footer>
+    </div>
+</body>
+</html>
+CERBERUS_EOF
+
+emit "$TARGET/src/Audit/AuditEvent.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Audit;
+
+/**
+ * An immutable record of one auditable moment. The gateway builds these and
+ * hands them to an AuditLoggerInterface. The raw session id is carried here so a
+ * logger can fingerprint it; loggers must not write it verbatim.
+ */
+final class AuditEvent
+{
+    /**
+     * @param array<string,scalar|null> $context Extra key/values (e.g. retry_after).
+     */
+    public function __construct(
+        public readonly AuditEventType $type,
+        public readonly string $method,
+        public readonly string $path,
+        public readonly ?string $clientIp = null,
+        public readonly ?string $userAgent = null,
+        public readonly ?string $sessionId = null,
+        public readonly array $context = [],
+    ) {
+    }
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Audit/AuditEventType.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Audit;
+
+/**
+ * Security-relevant events the gateway records. The string values are stable
+ * identifiers suitable for log filtering and SIEM ingestion.
+ */
+enum AuditEventType: string
+{
+    case LoginSucceeded = 'login.succeeded';
+    case LoginFailed = 'login.failed';
+    case CsrfFailed = 'login.csrf_failed';
+    case LockedOut = 'login.locked_out';
+    case Logout = 'session.logout';
+    case SessionExpired = 'session.expired';
+    case Challenged = 'access.challenged';
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Audit/FileAuditLogger.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Audit;
+
+use DevinciIT\CerberusWeb\Contracts\AuditLoggerInterface;
+
+/**
+ * Appends one JSON object per line (JSON Lines) to a file. Chosen so entries are
+ * greppable, tail-able, and trivially parsed into a pipeline.
+ *
+ * Privacy/security choices:
+ *   - The password, CSRF token, and password hash are never available here.
+ *   - The session id is written only as a truncated SHA-256 fingerprint, so a
+ *     leaked log cannot be replayed to hijack a session but attempts from one
+ *     session can still be correlated.
+ *   - IP and User-Agent logging can each be turned off.
+ *
+ * Failure handling: this never throws. If the line cannot be written it falls
+ * back to PHP's error_log so the failure is visible without taking the app down.
+ * Rotation is the operator's job (logrotate, etc.) — this only appends.
+ */
+final class FileAuditLogger implements AuditLoggerInterface
+{
+    public function __construct(
+        private readonly string $path,
+        private readonly bool $logIp = true,
+        private readonly bool $logUserAgent = true,
+    ) {
+    }
+
+    public function log(AuditEvent $event): void
+    {
+        $record = [
+            'ts' => gmdate('Y-m-d\TH:i:s\Z'),
+            'event' => $event->type->value,
+            'method' => $event->method,
+            'path' => $event->path,
+        ];
+
+        if ($this->logIp && $event->clientIp !== null) {
+            $record['ip'] = $event->clientIp;
+        }
+        if ($this->logUserAgent && $event->userAgent !== null) {
+            $ua = $event->userAgent;
+            $record['ua'] = function_exists('mb_substr') ? mb_substr($ua, 0, 256) : substr($ua, 0, 256);
+        }
+        if ($event->sessionId !== null && $event->sessionId !== '') {
+            $record['sid'] = substr(hash('sha256', $event->sessionId), 0, 16);
+        }
+        foreach ($event->context as $k => $v) {
+            $record['ctx_' . $k] = $v;
+        }
+
+        $line = json_encode($record, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        if ($line === false) {
+            error_log('CerberusWeb audit: failed to encode event ' . $event->type->value);
+
+            return;
+        }
+
+        $this->ensureDir();
+
+        if (@file_put_contents($this->path, $line . "\n", FILE_APPEND | LOCK_EX) === false) {
+            error_log('CerberusWeb audit: could not write to ' . $this->path . ' — ' . $line);
+        }
+    }
+
+    private function ensureDir(): void
+    {
+        $dir = \dirname($this->path);
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0775, true);
+        }
+    }
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Audit/NullAuditLogger.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Audit;
+
+use DevinciIT\CerberusWeb\Contracts\AuditLoggerInterface;
+
+/**
+ * Default logger: discards everything. Auditing is opt-in, so an install never
+ * fails by trying to write to a path that isn't there.
+ */
+final class NullAuditLogger implements AuditLoggerInterface
+{
+    public function log(AuditEvent $event): void
+    {
+        // intentionally empty
+    }
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Audit/Psr3AuditLogger.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Audit;
+
+use DevinciIT\CerberusWeb\Contracts\AuditLoggerInterface;
+use Psr\Log\LoggerInterface;
+use Psr\Log\LogLevel;
+
+/**
+ * Adapts any PSR-3 logger (Monolog, etc.) as an audit sink, so gateway events
+ * land in your app's existing log stream. Requires psr/log (a suggested, not
+ * required, dependency). Successful/benign events log at INFO; failures and
+ * lockouts at WARNING.
+ */
+final class Psr3AuditLogger implements AuditLoggerInterface
+{
+    public function __construct(
+        private readonly LoggerInterface $logger,
+        private readonly bool $logIp = true,
+        private readonly bool $logUserAgent = true,
+    ) {
+    }
+
+    public function log(AuditEvent $event): void
+    {
+        $context = [
+            'event' => $event->type->value,
+            'method' => $event->method,
+            'path' => $event->path,
+        ];
+        if ($this->logIp && $event->clientIp !== null) {
+            $context['ip'] = $event->clientIp;
+        }
+        if ($this->logUserAgent && $event->userAgent !== null) {
+            $ua = $event->userAgent;
+            $context['ua'] = function_exists('mb_substr') ? mb_substr($ua, 0, 256) : substr($ua, 0, 256);
+        }
+        if ($event->sessionId !== null && $event->sessionId !== '') {
+            $context['sid'] = substr(hash('sha256', $event->sessionId), 0, 16);
+        }
+        $context += $event->context;
+
+        $level = match ($event->type) {
+            AuditEventType::LoginFailed,
+            AuditEventType::CsrfFailed,
+            AuditEventType::LockedOut => LogLevel::WARNING,
+            default => LogLevel::INFO,
+        };
+
+        $this->logger->log($level, 'cerberus.' . $event->type->value, $context);
+    }
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Config.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb;
+
+/**
+ * Immutable configuration for the gateway. Build it from an array (typically the
+ * published config/gateway.php) via Config::fromArray(), or construct directly.
+ *
+ * Only 'hashes' is truly required. Everything else has a working default.
+ */
+final class Config
+{
+    public const MODE_PROTECT_ALL = 'protect_all';
+    public const MODE_PROTECT_LISTED = 'protect_listed';
+
+    /** Gateway owns the login/logout routes and renders the form. */
+    public const LOGIN_MANAGED = 'managed';
+    /** Your app owns the login/logout routes; the gateway redirects to them. */
+    public const LOGIN_APP = 'app';
+
+    /**
+     * @param string[] $hashes    One or more password_hash() digests.
+     * @param string[] $only      Paths to protect when mode is protect_listed.
+     * @param string[] $except    Paths to always leave open (assets, health checks).
+     */
+    public function __construct(
+        public readonly array $hashes,
+        public readonly string $mode = self::MODE_PROTECT_ALL,
+        public readonly string $loginMode = self::LOGIN_MANAGED,
+        public readonly array $only = [],
+        public readonly array $except = [],
+        public readonly string $loginPath = '/gateway',
+        public readonly string $logoutPath = '/gateway/logout',
+        public readonly string $redirectAfterLogin = '/',
+        public readonly bool $useIntendedUrl = true,
+        public readonly int $idleTimeout = 0,
+        public readonly int $absoluteTimeout = 0,
+        public readonly int $maxAttempts = 5,
+        public readonly int $lockSeconds = 300,
+        public readonly int $decaySeconds = 900,
+        public readonly string $sessionName = 'pwgw_session',
+        public readonly array $cookieParams = [],
+        public readonly string $title = 'Restricted Area',
+        public readonly string $heading = 'This site is password protected',
+        public readonly string $message = 'Enter the access password to continue.',
+        public readonly ?string $viewPath = null,
+        public readonly bool $auditEnabled = false,
+        public readonly ?string $auditPath = null,
+        public readonly bool $auditLogIp = true,
+        public readonly bool $auditLogUserAgent = true,
+        public readonly bool $auditLogChallenges = false,
+    ) {
+        if ($this->hashes === []) {
+            throw new \InvalidArgumentException(
+                'Password gateway: no password hashes configured. Generate one with '
+                . '`vendor/bin/cerberus hash` and set it in your config or environment.'
+            );
+        }
+
+        if (!in_array($this->mode, [self::MODE_PROTECT_ALL, self::MODE_PROTECT_LISTED], true)) {
+            throw new \InvalidArgumentException("Password gateway: unknown mode '{$this->mode}'.");
+        }
+
+        if (!in_array($this->loginMode, [self::LOGIN_MANAGED, self::LOGIN_APP], true)) {
+            throw new \InvalidArgumentException("Password gateway: unknown login_mode '{$this->loginMode}'.");
+        }
+    }
+
+    /**
+     * @param array<string,mixed> $data
+     */
+    public static function fromArray(array $data): self
+    {
+        $hashes = $data['hashes'] ?? $data['hash'] ?? [];
+        $hashes = is_string($hashes) ? [$hashes] : (array) $hashes;
+        $hashes = array_values(array_filter($hashes, static fn ($h) => is_string($h) && $h !== ''));
+
+        $cookie = $data['cookie_params'] ?? [];
+        $audit = is_array($data['audit'] ?? null) ? $data['audit'] : [];
+
+        return new self(
+            hashes: $hashes,
+            mode: (string) ($data['mode'] ?? self::MODE_PROTECT_ALL),
+            loginMode: (string) ($data['login_mode'] ?? self::LOGIN_MANAGED),
+            only: array_values((array) ($data['only'] ?? [])),
+            except: array_values((array) ($data['except'] ?? [])),
+            loginPath: (string) ($data['login_path'] ?? '/gateway'),
+            logoutPath: (string) ($data['logout_path'] ?? '/gateway/logout'),
+            redirectAfterLogin: (string) ($data['redirect_after_login'] ?? '/'),
+            useIntendedUrl: (bool) ($data['use_intended_url'] ?? true),
+            idleTimeout: (int) ($data['idle_timeout'] ?? 0),
+            absoluteTimeout: (int) ($data['absolute_timeout'] ?? 0),
+            maxAttempts: (int) ($data['max_attempts'] ?? 5),
+            lockSeconds: (int) ($data['lock_seconds'] ?? 300),
+            decaySeconds: (int) ($data['decay_seconds'] ?? 900),
+            sessionName: (string) ($data['session_name'] ?? 'pwgw_session'),
+            cookieParams: is_array($cookie) ? $cookie : [],
+            title: (string) ($data['title'] ?? 'Restricted Area'),
+            heading: (string) ($data['heading'] ?? 'This site is password protected'),
+            message: (string) ($data['message'] ?? 'Enter the access password to continue.'),
+            viewPath: isset($data['view_path']) ? (string) $data['view_path'] : null,
+            auditEnabled: (bool) ($audit['enabled'] ?? false),
+            auditPath: isset($audit['path']) ? (string) $audit['path'] : null,
+            auditLogIp: (bool) ($audit['log_ip'] ?? true),
+            auditLogUserAgent: (bool) ($audit['log_user_agent'] ?? true),
+            auditLogChallenges: (bool) ($audit['log_challenges'] ?? false),
+        );
+    }
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Contracts/AuditLoggerInterface.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Contracts;
+
+use DevinciIT\CerberusWeb\Audit\AuditEvent;
+
+/**
+ * Sink for gateway audit events. Implement this to route events wherever you
+ * keep security logs (file, syslog, database, SIEM). Implementations MUST NOT
+ * throw — a failing audit sink must never take the application down; log the
+ * failure out-of-band instead.
+ */
+interface AuditLoggerInterface
+{
+    public function log(AuditEvent $event): void;
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Contracts/PasswordVerifierInterface.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Contracts;
+
+/**
+ * Verifies a submitted plaintext password against the configured secret(s).
+ * Swap this out if you need, e.g., per-user passwords pulled from a database
+ * instead of the static hash list the default Hasher uses.
+ */
+interface PasswordVerifierInterface
+{
+    public function verify(string $plaintext): bool;
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Contracts/SessionStoreInterface.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Contracts;
+
+/**
+ * Abstraction over wherever the gateway keeps its "is this visitor authenticated"
+ * state. The default implementation is backed by native PHP sessions ($_SESSION),
+ * but you can supply your own (Redis, database, encrypted cookie) by implementing
+ * this interface and passing it to the Gateway.
+ */
+interface SessionStoreInterface
+{
+    /** Ensure the underlying session is available/started. Idempotent. */
+    public function start(): void;
+
+    public function get(string $key, mixed $default = null): mixed;
+
+    public function put(string $key, mixed $value): void;
+
+    public function has(string $key): bool;
+
+    public function forget(string $key): void;
+
+    /** Wipe every value this store owns (used on logout). */
+    public function flush(): void;
+
+    /**
+     * Rotate the session identifier while preserving data. Called immediately
+     * after a successful login to defend against session fixation. Implementations
+     * that have no notion of an ID may treat this as a no-op.
+     */
+    public function regenerate(): void;
+
+    /**
+     * Current session identifier, if the store has one. Used only to derive a
+     * non-reversible fingerprint for audit correlation — never logged verbatim.
+     * Return null if the concept does not apply to this store.
+     */
+    public function id(): ?string;
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Contracts/ThrottleInterface.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Contracts;
+
+/**
+ * Brute-force throttle. The gateway asks the throttle two things:
+ *   - lockedUntil(): is the current visitor currently blocked, and until when?
+ *   - hit()/clear(): record a failed attempt / reset after success.
+ *
+ * The bundled SessionThrottle keys off the session, which is convenient but weak:
+ * an attacker who discards the cookie starts fresh. For anything internet-facing,
+ * implement this against a persistent, IP-keyed store (Redis, DB, fail2ban, or a
+ * WAF in front of the app).
+ */
+interface ThrottleInterface
+{
+    /**
+     * @return int|null Unix timestamp the lock expires at, or null if not locked.
+     */
+    public function lockedUntil(string $identifier): ?int;
+
+    /** Record one failed attempt for the identifier. */
+    public function hit(string $identifier): void;
+
+    /** Reset attempts for the identifier (call on successful auth). */
+    public function clear(string $identifier): void;
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Gateway.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb;
+
+use DevinciIT\CerberusWeb\Audit\AuditEvent;
+use DevinciIT\CerberusWeb\Audit\AuditEventType;
+use DevinciIT\CerberusWeb\Audit\FileAuditLogger;
+use DevinciIT\CerberusWeb\Audit\NullAuditLogger;
+use DevinciIT\CerberusWeb\Contracts\AuditLoggerInterface;
+use DevinciIT\CerberusWeb\Contracts\PasswordVerifierInterface;
+use DevinciIT\CerberusWeb\Contracts\SessionStoreInterface;
+use DevinciIT\CerberusWeb\Contracts\ThrottleInterface;
+use DevinciIT\CerberusWeb\Http\Decision;
+use DevinciIT\CerberusWeb\Http\GateResult;
+use DevinciIT\CerberusWeb\Http\LoginResult;
+use DevinciIT\CerberusWeb\Http\RequestContext;
+use DevinciIT\CerberusWeb\Http\StandaloneGate;
+use DevinciIT\CerberusWeb\Store\NativeSessionStore;
+use DevinciIT\CerberusWeb\Support\Csrf;
+use DevinciIT\CerberusWeb\Support\Hasher;
+use DevinciIT\CerberusWeb\Support\PathMatcher;
+use DevinciIT\CerberusWeb\Throttle\SessionThrottle;
+use DevinciIT\CerberusWeb\View\LoginRenderer;
+
+/**
+ * The password gateway. Everything is wired here; the adapters (StandaloneGate,
+ * PsrGatewayMiddleware) only translate transport in and out. The one method that
+ * matters is evaluate(): given a normalized request, it returns a GateResult.
+ */
+final class Gateway
+{
+    public const FIELD_PASSWORD = 'password';
+    public const FIELD_CSRF = '_pwgw_csrf';
+
+    private const K_AUTH = 'auth';
+    private const K_AUTH_AT = 'auth_at';
+    private const K_SEEN = 'last_seen';
+    private const K_INTENDED = 'intended';
+    private const THROTTLE_ID = 'gate';
+
+    private readonly SessionStoreInterface $session;
+    private readonly PasswordVerifierInterface $verifier;
+    private readonly ThrottleInterface $throttle;
+    private readonly PathMatcher $matcher;
+    private readonly Csrf $csrf;
+    private readonly LoginRenderer $renderer;
+    private readonly AuditLoggerInterface $audit;
+
+    public function __construct(
+        public readonly Config $config,
+        ?SessionStoreInterface $session = null,
+        ?PasswordVerifierInterface $verifier = null,
+        ?ThrottleInterface $throttle = null,
+        ?AuditLoggerInterface $audit = null,
+    ) {
+        $this->session = $session ?? new NativeSessionStore($config->sessionName, $config->cookieParams);
+        $this->verifier = $verifier ?? new Hasher($config->hashes);
+        $this->throttle = $throttle ?? new SessionThrottle(
+            $this->session,
+            $config->maxAttempts,
+            $config->lockSeconds,
+            $config->decaySeconds,
+        );
+        $this->matcher = new PathMatcher();
+        $this->csrf = new Csrf($this->session);
+        $this->renderer = new LoginRenderer($config);
+        $this->audit = $audit ?? $this->defaultAuditLogger($config);
+    }
+
+    private function defaultAuditLogger(Config $config): AuditLoggerInterface
+    {
+        if ($config->auditEnabled && $config->auditPath !== null && $config->auditPath !== '') {
+            return new FileAuditLogger($config->auditPath, $config->auditLogIp, $config->auditLogUserAgent);
+        }
+
+        return new NullAuditLogger();
+    }
+
+    // -- Factories -----------------------------------------------------------
+
+    /**
+     * @param array<string,mixed> $overrides Merged over the file's returned array.
+     */
+    public static function fromConfigFile(string $path, array $overrides = []): self
+    {
+        if (!is_file($path)) {
+            throw new \RuntimeException("Password gateway: config file not found at {$path}");
+        }
+
+        $data = require $path;
+        if (!is_array($data)) {
+            throw new \RuntimeException("Password gateway: config file {$path} must return an array");
+        }
+
+        return new self(Config::fromArray(array_replace($data, $overrides)));
+    }
+
+    /**
+     * Build a Gateway from a Config, a config array, or a path to a config file.
+     * @param Config|array<string,mixed>|string $config
+     */
+    public static function make(Config|array|string $config): self
+    {
+        return match (true) {
+            $config instanceof Config => new self($config),
+            is_string($config) => self::fromConfigFile($config),
+            default => new self(Config::fromArray($config)),
+        };
+    }
+
+    /**
+     * One-liner for a front controller. Boots the gateway, evaluates the current
+     * request, and — unless the visitor is allowed through — emits the response
+     * and exits. On allow it simply returns so the host application continues.
+     *
+     * @param Config|array<string,mixed>|string $config A Config, a config array, or a path to a config file.
+     */
+    public static function protect(Config|array|string $config): GateResult
+    {
+        $gate = new StandaloneGate(self::make($config));
+        $result = $gate->run();
+
+        if (!$result->isAllow()) {
+            $gate->send($result);
+            exit;
+        }
+
+        return $result;
+    }
+
+    // -- Engine --------------------------------------------------------------
+
+    public function evaluate(RequestContext $ctx): GateResult
+    {
+        $this->session->start();
+
+        $managed = $this->config->loginMode === Config::LOGIN_MANAGED;
+
+        // Managed mode only: the gateway owns the login/logout routes. In 'app'
+        // mode your controllers own them and call login()/logout() directly.
+        if ($managed) {
+            // Logout: clear state and bounce to the login page, regardless of method.
+            if ($this->pathIs($ctx->path, $this->config->logoutPath)) {
+                $wasAuthed = $this->session->get(self::K_AUTH) === true;
+                if ($wasAuthed) {
+                    $this->record(AuditEventType::Logout, $ctx);
+                }
+                $this->session->flush();
+
+                return GateResult::redirect($this->config->loginPath);
+            }
+
+            // Login POST: this is an authentication attempt, not app traffic.
+            if ($ctx->method === 'POST' && $this->pathIs($ctx->path, $this->config->loginPath)) {
+                return $this->handleManagedLogin($ctx);
+            }
+        }
+
+        // Already authenticated: refresh idle clock and let the app handle it.
+        if ($this->isAuthenticated($ctx)) {
+            $this->session->put(self::K_SEEN, time());
+
+            return GateResult::allow();
+        }
+
+        // Login GET while unauthenticated (managed only): render the form.
+        if ($managed && $this->pathIs($ctx->path, $this->config->loginPath)) {
+            return $this->challenge($ctx, status: 200);
+        }
+
+        // Always-open paths (assets, health checks).
+        if ($this->matcher->matchesAny($ctx->path, $this->config->except)) {
+            return GateResult::allow();
+        }
+
+        // Protected? Remember where they wanted to go, then challenge or redirect.
+        if ($this->isProtected($ctx->path)) {
+            if ($ctx->method === 'GET' && $this->config->useIntendedUrl) {
+                $this->session->put(self::K_INTENDED, $ctx->fullUri);
+            }
+
+            if ($this->config->auditLogChallenges) {
+                $this->record(AuditEventType::Challenged, $ctx);
+            }
+
+            // 'app' mode: send the visitor to your login page instead of rendering.
+            if (!$managed) {
+                return GateResult::redirect($this->config->loginPath);
+            }
+
+            return $this->challenge($ctx, status: 401);
+        }
+
+        // protect_listed mode, path not on the list.
+        return GateResult::allow();
+    }
+
+    // -- Steps ---------------------------------------------------------------
+
+    // -- Public API for custom (app-owned) login/logout flows ----------------
+
+    /**
+     * CSRF token to embed in your own login form. Field name is up to you —
+     * whatever you render it as, pass the submitted value back to login().
+     */
+    public function csrfToken(): string
+    {
+        $this->session->start();
+
+        return $this->csrf->token();
+    }
+
+    /** The URL the visitor was trying to reach before being sent to login, if any. */
+    public function intendedUrl(): ?string
+    {
+        $this->session->start();
+        $v = $this->session->get(self::K_INTENDED);
+
+        return is_string($v) && $v !== '' ? $v : null;
+    }
+
+    /** Is the current visitor authenticated? For guarding UI or your own routes. */
+    public function check(?RequestContext $ctx = null): bool
+    {
+        $this->session->start();
+
+        return $this->isAuthenticated($ctx ?? RequestContext::fromGlobals());
+    }
+
+    /**
+     * Verify a submitted password (and CSRF token) from your own form and, on
+     * success, establish the session. Returns a LoginResult describing what to do
+     * next. If $ctx is omitted it is derived from the current request (for audit
+     * IP/User-Agent).
+     */
+    public function login(string $password, ?string $csrfToken, ?RequestContext $ctx = null): LoginResult
+    {
+        $this->session->start();
+
+        return $this->performLogin($password, $csrfToken, $ctx ?? RequestContext::fromGlobals());
+    }
+
+    /**
+     * Clear the session and return where to send the visitor next (the configured
+     * login path). Call this from your own logout route.
+     */
+    public function logout(?RequestContext $ctx = null): string
+    {
+        $this->session->start();
+        $ctx ??= RequestContext::fromGlobals();
+
+        if ($this->session->get(self::K_AUTH) === true) {
+            $this->record(AuditEventType::Logout, $ctx);
+        }
+        $this->session->flush();
+
+        return $this->config->loginPath;
+    }
+
+    // -- Login core (shared by managed + app flows) --------------------------
+
+    /**
+     * The single source of truth for an authentication attempt: throttle, CSRF,
+     * verify, session establishment, and audit. Both the managed route handler
+     * and the public login() method go through here.
+     */
+    private function performLogin(string $password, ?string $csrfToken, RequestContext $ctx): LoginResult
+    {
+        if (($until = $this->throttle->lockedUntil(self::THROTTLE_ID)) !== null) {
+            $this->record(AuditEventType::LoginFailed, $ctx, ['blocked_by_lockout' => 1]);
+
+            return LoginResult::locked($until, $this->lockMessage($until));
+        }
+
+        if (!$this->csrf->validate($csrfToken)) {
+            $this->record(AuditEventType::CsrfFailed, $ctx);
+            // Rotate so the re-rendered form carries a fresh, valid token.
+            $this->csrf->rotate();
+
+            return LoginResult::failure('Your session expired. Please try again.', 'bad_csrf');
+        }
+
+        if ($this->verifier->verify($password)) {
+            $this->throttle->clear(self::THROTTLE_ID);
+            $this->session->regenerate();
+            $this->session->put(self::K_AUTH, true);
+            $this->session->put(self::K_AUTH_AT, time());
+            $this->session->put(self::K_SEEN, time());
+            $this->csrf->rotate();
+
+            $target = $this->config->redirectAfterLogin;
+            if ($this->config->useIntendedUrl) {
+                $intended = $this->session->get(self::K_INTENDED);
+                if (is_string($intended) && $intended !== '') {
+                    $target = $intended;
+                }
+            }
+            $this->session->forget(self::K_INTENDED);
+
+            $this->record(AuditEventType::LoginSucceeded, $ctx);
+
+            return LoginResult::success($target);
+        }
+
+        $this->throttle->hit(self::THROTTLE_ID);
+
+        if (($until = $this->throttle->lockedUntil(self::THROTTLE_ID)) !== null) {
+            $this->record(AuditEventType::LoginFailed, $ctx);
+            $this->record(AuditEventType::LockedOut, $ctx, ['retry_after' => max(1, $until - time())]);
+
+            return LoginResult::locked($until, $this->lockMessage($until));
+        }
+
+        $this->record(AuditEventType::LoginFailed, $ctx);
+
+        return LoginResult::failure('Incorrect password.');
+    }
+
+    /** Managed-mode adapter: run the login core and translate to a GateResult. */
+    private function handleManagedLogin(RequestContext $ctx): GateResult
+    {
+        $result = $this->performLogin(
+            (string) $ctx->input(self::FIELD_PASSWORD, ''),
+            $ctx->input(self::FIELD_CSRF),
+            $ctx,
+        );
+
+        return match ($result->code) {
+            'ok' => GateResult::redirect((string) $result->redirectTo, 303),
+            'locked' => $this->locked($ctx, (int) $result->lockedUntil),
+            'bad_csrf' => $this->challenge($ctx, status: 400, error: $result->error),
+            default => $this->challenge($ctx, status: 401, error: $result->error),
+        };
+    }
+
+    private function lockMessage(int $until): string
+    {
+        $seconds = max(1, $until - time());
+
+        return sprintf('Too many attempts. Try again in %d second%s.', $seconds, $seconds === 1 ? '' : 's');
+    }
+
+    private function isAuthenticated(RequestContext $ctx): bool
+    {
+        if ($this->session->get(self::K_AUTH) !== true) {
+            return false;
+        }
+
+        $now = time();
+
+        if ($this->config->absoluteTimeout > 0) {
+            $authAt = (int) $this->session->get(self::K_AUTH_AT, 0);
+            if ($authAt > 0 && ($now - $authAt) > $this->config->absoluteTimeout) {
+                $this->expire($ctx, 'absolute_timeout');
+
+                return false;
+            }
+        }
+
+        if ($this->config->idleTimeout > 0) {
+            $seen = (int) $this->session->get(self::K_SEEN, 0);
+            if ($seen > 0 && ($now - $seen) > $this->config->idleTimeout) {
+                $this->expire($ctx, 'idle_timeout');
+
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function expire(RequestContext $ctx, string $reason): void
+    {
+        $this->record(AuditEventType::SessionExpired, $ctx, ['reason' => $reason]);
+        $this->session->forget(self::K_AUTH);
+        $this->session->forget(self::K_AUTH_AT);
+        $this->session->forget(self::K_SEEN);
+    }
+
+    private function isProtected(string $path): bool
+    {
+        if ($this->pathIs($path, $this->config->loginPath) || $this->pathIs($path, $this->config->logoutPath)) {
+            return false;
+        }
+
+        if ($this->matcher->matchesAny($path, $this->config->except)) {
+            return false;
+        }
+
+        if ($this->config->mode === Config::MODE_PROTECT_LISTED) {
+            return $this->matcher->matchesAny($path, $this->config->only);
+        }
+
+        return true;
+    }
+
+    private function challenge(RequestContext $ctx, int $status, ?string $error = null): GateResult
+    {
+        $html = $this->renderer->render(
+            action: $this->config->loginPath,
+            fieldName: self::FIELD_PASSWORD,
+            csrfToken: $this->csrf->token(),
+            error: $error,
+        );
+
+        return GateResult::challenge($html, $status);
+    }
+
+    private function locked(RequestContext $ctx, int $until): GateResult
+    {
+        $seconds = max(1, $until - time());
+        $html = $this->renderer->render(
+            action: $this->config->loginPath,
+            fieldName: self::FIELD_PASSWORD,
+            csrfToken: $this->csrf->token(),
+            error: sprintf('Too many attempts. Try again in %d second%s.', $seconds, $seconds === 1 ? '' : 's'),
+            lockedUntil: $until,
+        );
+
+        return GateResult::locked($html, $seconds);
+    }
+
+    private function pathIs(string $path, string $configured): bool
+    {
+        return $this->matcher->matches($path, $configured);
+    }
+
+    /**
+     * @param array<string,scalar|null> $context
+     */
+    private function record(AuditEventType $type, RequestContext $ctx, array $context = []): void
+    {
+        $this->audit->log(new AuditEvent(
+            type: $type,
+            method: $ctx->method,
+            path: $ctx->path,
+            clientIp: $ctx->clientIp,
+            userAgent: $ctx->userAgent,
+            sessionId: $this->session->id(),
+            context: $context,
+        ));
+    }
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Http/Decision.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Http;
+
+/**
+ * The four outcomes the gateway can reach for a request.
+ */
+enum Decision
+{
+    /** Visitor is authenticated (or the path is exempt): let the app handle it. */
+    case Allow;
+
+    /** Show the login page (unauthenticated visitor on a protected path, or bad login). */
+    case Challenge;
+
+    /** Send a redirect (successful login, or logout). */
+    case Redirect;
+
+    /** Visitor is locked out by the throttle: show the login page with a lockout notice. */
+    case Locked;
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Http/GateResult.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Http;
+
+/**
+ * The engine's answer for a single request. Adapters translate this into
+ * whatever their environment needs (echo + header(), or a PSR-7 Response).
+ */
+final class GateResult
+{
+    /**
+     * @param array<string,string> $headers
+     */
+    public function __construct(
+        public readonly Decision $decision,
+        public readonly int $statusCode = 200,
+        public readonly ?string $body = null,
+        public readonly ?string $redirectTo = null,
+        public readonly array $headers = [],
+    ) {
+    }
+
+    public function isAllow(): bool
+    {
+        return $this->decision === Decision::Allow;
+    }
+
+    public static function allow(): self
+    {
+        return new self(Decision::Allow);
+    }
+
+    public static function challenge(string $html, int $status = 401): self
+    {
+        return new self(Decision::Challenge, $status, $html, null, ['Content-Type' => 'text/html; charset=UTF-8']);
+    }
+
+    public static function locked(string $html, int $retryAfter): self
+    {
+        return new self(
+            Decision::Locked,
+            429,
+            $html,
+            null,
+            ['Content-Type' => 'text/html; charset=UTF-8', 'Retry-After' => (string) $retryAfter],
+        );
+    }
+
+    public static function redirect(string $to, int $status = 302): self
+    {
+        return new self(Decision::Redirect, $status, null, $to, ['Location' => $to]);
+    }
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Http/LoginResult.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Http;
+
+/**
+ * Outcome of a programmatic login attempt (Gateway::login()). Lets a custom
+ * login controller decide what to render/redirect without knowing the gateway's
+ * internals.
+ *
+ *   $r->authenticated  true  -> redirect to $r->redirectTo
+ *   $r->isLocked()     true  -> too many attempts; $r->lockedUntil is the unix ts
+ *   otherwise                -> show $r->error on the form
+ *
+ * $code is a stable machine-readable reason: 'ok' | 'bad_csrf' | 'bad_password'
+ * | 'locked'. Use it if you want to branch precisely; $error is the display text.
+ */
+final class LoginResult
+{
+    public function __construct(
+        public readonly bool $authenticated,
+        public readonly string $code = 'ok',
+        public readonly ?string $redirectTo = null,
+        public readonly ?string $error = null,
+        public readonly ?int $lockedUntil = null,
+    ) {
+    }
+
+    public function isLocked(): bool
+    {
+        return $this->lockedUntil !== null;
+    }
+
+    /** Seconds remaining on the lockout, or 0 if not locked. */
+    public function retryAfter(): int
+    {
+        return $this->lockedUntil === null ? 0 : max(0, $this->lockedUntil - time());
+    }
+
+    public static function success(string $redirectTo): self
+    {
+        return new self(true, 'ok', $redirectTo);
+    }
+
+    public static function failure(string $error, string $code = 'bad_password'): self
+    {
+        return new self(false, $code, null, $error);
+    }
+
+    public static function locked(int $lockedUntil, string $error): self
+    {
+        return new self(false, 'locked', null, $error, $lockedUntil);
+    }
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Http/PsrGatewayMiddleware.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Http;
+
+use DevinciIT\CerberusWeb\Gateway;
+use Psr\Http\Message\ResponseFactoryInterface;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\ServerRequestInterface;
+use Psr\Http\Message\StreamFactoryInterface;
+use Psr\Http\Server\MiddlewareInterface;
+use Psr\Http\Server\RequestHandlerInterface;
+
+/**
+ * PSR-15 adapter for Slim, Mezzio, Laminas, or any middleware stack. Add it near
+ * the top of the pipeline. Requires a PSR-17 response + stream factory (e.g.
+ * nyholm/psr7, guzzlehttp/psr7) to build responses for the challenge/redirect
+ * cases; on "allow" it delegates to the next handler untouched.
+ */
+final class PsrGatewayMiddleware implements MiddlewareInterface
+{
+    public function __construct(
+        private readonly Gateway $gateway,
+        private readonly ResponseFactoryInterface $responseFactory,
+        private readonly StreamFactoryInterface $streamFactory,
+    ) {
+    }
+
+    public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
+    {
+        $ctx = new RequestContext(
+            method: strtoupper($request->getMethod()),
+            path: $request->getUri()->getPath(),
+            fullUri: (string) $request->getUri(),
+            parsedBody: $this->parsedBody($request),
+            // REMOTE_ADDR from server params only — X-Forwarded-For is not trusted.
+            clientIp: $this->serverParam($request, 'REMOTE_ADDR'),
+            userAgent: $request->getHeaderLine('User-Agent') ?: null,
+        );
+
+        $result = $this->gateway->evaluate($ctx);
+
+        if ($result->isAllow()) {
+            return $handler->handle($request);
+        }
+
+        $response = $this->responseFactory->createResponse($result->statusCode);
+
+        foreach ($result->headers as $name => $value) {
+            $response = $response->withHeader($name, $value);
+        }
+
+        if ($result->body !== null && $result->body !== '') {
+            $response = $response->withBody($this->streamFactory->createStream($result->body));
+        }
+
+        return $response;
+    }
+
+    /**
+     * @return array<string,mixed>
+     */
+    private function parsedBody(ServerRequestInterface $request): array
+    {
+        $body = $request->getParsedBody();
+
+        return is_array($body) ? $body : [];
+    }
+
+    private function serverParam(ServerRequestInterface $request, string $key): ?string
+    {
+        $params = $request->getServerParams();
+
+        return isset($params[$key]) ? (string) $params[$key] : null;
+    }
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Http/RequestContext.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Http;
+
+/**
+ * Framework-neutral snapshot of the inbound request. Both the standalone gate
+ * and the PSR-15 middleware normalize their input into one of these before
+ * handing it to the engine, so the core decision logic never touches
+ * superglobals or PSR interfaces directly.
+ */
+final class RequestContext
+{
+    /**
+     * @param array<string,mixed> $parsedBody Parsed POST body (form fields).
+     */
+    public function __construct(
+        public readonly string $method,
+        public readonly string $path,
+        public readonly string $fullUri,
+        public readonly array $parsedBody = [],
+        public readonly ?string $clientIp = null,
+        public readonly ?string $userAgent = null,
+    ) {
+    }
+
+    public static function fromGlobals(): self
+    {
+        $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
+        $uri = $_SERVER['REQUEST_URI'] ?? '/';
+        $path = (string) parse_url($uri, PHP_URL_PATH);
+
+        return new self(
+            method: $method,
+            path: $path === '' ? '/' : $path,
+            fullUri: $uri,
+            parsedBody: $_POST,
+            // REMOTE_ADDR only: the connecting peer. X-Forwarded-For is spoofable
+            // and is deliberately NOT trusted here. Behind a trusted proxy, resolve
+            // the real client IP yourself and construct RequestContext directly.
+            clientIp: isset($_SERVER['REMOTE_ADDR']) ? (string) $_SERVER['REMOTE_ADDR'] : null,
+            userAgent: isset($_SERVER['HTTP_USER_AGENT']) ? (string) $_SERVER['HTTP_USER_AGENT'] : null,
+        );
+    }
+
+    public function input(string $key, ?string $default = null): ?string
+    {
+        $v = $this->parsedBody[$key] ?? $default;
+
+        return is_string($v) ? $v : $default;
+    }
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Http/StandaloneGate.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Http;
+
+use DevinciIT\CerberusWeb\Gateway;
+
+/**
+ * Framework-neutral adapter for a classic front controller. Reads the current
+ * request from PHP superglobals, asks the Gateway for a decision, and emits the
+ * response with plain header()/echo when the visitor is not allowed through.
+ *
+ * Typical use is via Gateway::protect(), but you can drive it directly if you
+ * want to inspect the result before deciding whether to continue.
+ */
+final class StandaloneGate
+{
+    public function __construct(private readonly Gateway $gateway)
+    {
+    }
+
+    public function run(): GateResult
+    {
+        return $this->gateway->evaluate(RequestContext::fromGlobals());
+    }
+
+    /**
+     * Run and, unless allowed, emit the response and stop. Returns the result on
+     * allow so the caller can carry on.
+     */
+    public function handle(): GateResult
+    {
+        $result = $this->run();
+
+        if (!$result->isAllow()) {
+            $this->send($result);
+            exit;
+        }
+
+        return $result;
+    }
+
+    public function send(GateResult $result): void
+    {
+        if (!headers_sent()) {
+            http_response_code($result->statusCode);
+            foreach ($result->headers as $name => $value) {
+                header($name . ': ' . $value);
+            }
+        }
+
+        if ($result->body !== null) {
+            echo $result->body;
+        }
+    }
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Store/NativeSessionStore.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Store;
+
+use DevinciIT\CerberusWeb\Contracts\SessionStoreInterface;
+
+/**
+ * SessionStoreInterface backed by native PHP sessions. All keys are namespaced
+ * under a single array in $_SESSION so the gateway never collides with the host
+ * application's own session data.
+ *
+ * If a session is already active when the gateway boots, this store attaches to
+ * it. Otherwise it starts one using the cookie params you configure. It never
+ * starts a session for requests it does not need to (see start()).
+ */
+final class NativeSessionStore implements SessionStoreInterface
+{
+    private const NS = 'pwgw';
+
+    private bool $started = false;
+
+    /**
+     * @param array<string,mixed> $cookieParams Passed to session_set_cookie_params().
+     */
+    public function __construct(
+        private readonly string $sessionName = 'pwgw_session',
+        private readonly array $cookieParams = [],
+    ) {
+    }
+
+    public function start(): void
+    {
+        if ($this->started) {
+            return;
+        }
+
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            $this->started = true;
+        } elseif (session_status() === PHP_SESSION_NONE && !headers_sent()) {
+            if ($this->cookieParams !== []) {
+                session_set_cookie_params($this->cookieParams);
+            }
+            if ($this->sessionName !== '') {
+                session_name($this->sessionName);
+            }
+            session_start();
+            $this->started = true;
+        }
+
+        if ($this->started && !is_array($_SESSION[self::NS] ?? null)) {
+            $_SESSION[self::NS] = [];
+        }
+    }
+
+    public function get(string $key, mixed $default = null): mixed
+    {
+        $this->start();
+
+        return $_SESSION[self::NS][$key] ?? $default;
+    }
+
+    public function put(string $key, mixed $value): void
+    {
+        $this->start();
+        $_SESSION[self::NS][$key] = $value;
+    }
+
+    public function has(string $key): bool
+    {
+        $this->start();
+
+        return array_key_exists($key, $_SESSION[self::NS] ?? []);
+    }
+
+    public function forget(string $key): void
+    {
+        $this->start();
+        unset($_SESSION[self::NS][$key]);
+    }
+
+    public function flush(): void
+    {
+        $this->start();
+        $_SESSION[self::NS] = [];
+    }
+
+    public function regenerate(): void
+    {
+        $this->start();
+        if (session_status() === PHP_SESSION_ACTIVE && !headers_sent()) {
+            session_regenerate_id(true);
+        }
+    }
+
+    public function id(): ?string
+    {
+        $this->start();
+        $id = session_id();
+
+        return is_string($id) && $id !== '' ? $id : null;
+    }
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Support/Csrf.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Support;
+
+use DevinciIT\CerberusWeb\Contracts\SessionStoreInterface;
+
+/**
+ * Per-session CSRF token for the login form. The token lives in the session
+ * store and is compared with hash_equals() to avoid timing leaks. A fresh
+ * token is minted on first use and rotated after a successful login.
+ */
+final class Csrf
+{
+    private const KEY = 'pwgw.csrf';
+
+    public function __construct(private readonly SessionStoreInterface $session)
+    {
+    }
+
+    public function token(): string
+    {
+        $token = $this->session->get(self::KEY);
+
+        if (!is_string($token) || $token === '') {
+            $token = bin2hex(random_bytes(32));
+            $this->session->put(self::KEY, $token);
+        }
+
+        return $token;
+    }
+
+    public function validate(?string $candidate): bool
+    {
+        if (!is_string($candidate) || $candidate === '') {
+            return false;
+        }
+
+        $known = $this->session->get(self::KEY);
+
+        return is_string($known) && $known !== '' && hash_equals($known, $candidate);
+    }
+
+    public function rotate(): void
+    {
+        $this->session->forget(self::KEY);
+    }
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Support/Hasher.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Support;
+
+use DevinciIT\CerberusWeb\Contracts\PasswordVerifierInterface;
+
+/**
+ * Default password verifier. Holds one or more password_hash() digests and
+ * checks a submitted plaintext against each with password_verify(). Multiple
+ * hashes let you issue distinct passwords (e.g. per contractor) without a
+ * database. Also exposes helpers for generating and re-hashing.
+ */
+final class Hasher implements PasswordVerifierInterface
+{
+    /** @var string[] */
+    private array $hashes;
+
+    /**
+     * @param string|string[] $hashes One or more password_hash() digests.
+     */
+    public function __construct(string|array $hashes)
+    {
+        $hashes = is_string($hashes) ? [$hashes] : $hashes;
+        $this->hashes = array_values(array_filter($hashes, static fn ($h) => is_string($h) && $h !== ''));
+    }
+
+    public function verify(string $plaintext): bool
+    {
+        if ($plaintext === '' || $this->hashes === []) {
+            return false;
+        }
+
+        $ok = false;
+        // Check every hash even after a match so verification time does not leak
+        // how many secrets are configured or which one matched.
+        foreach ($this->hashes as $hash) {
+            if (password_verify($plaintext, $hash)) {
+                $ok = true;
+            }
+        }
+
+        return $ok;
+    }
+
+    public static function make(string $plaintext, string $algo = PASSWORD_DEFAULT, array $options = []): string
+    {
+        return password_hash($plaintext, $algo, $options);
+    }
+
+    public function needsRehash(string $matchedHash, string $algo = PASSWORD_DEFAULT, array $options = []): bool
+    {
+        return password_needs_rehash($matchedHash, $algo, $options);
+    }
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Support/PathMatcher.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Support;
+
+/**
+ * Matches a request path against a list of patterns. Three pattern styles:
+ *
+ *   "/health"        exact match
+ *   "/assets/*"      glob: '*' matches within a segment, '**' matches across segments
+ *   "#^/api/v\d+/#"  regex: any pattern wrapped in '#...#' is used verbatim
+ *
+ * Matching is done on the path only (no query string) and is case-sensitive.
+ */
+final class PathMatcher
+{
+    /**
+     * @param string[] $patterns
+     */
+    public function matchesAny(string $path, array $patterns): bool
+    {
+        $path = $this->normalize($path);
+
+        foreach ($patterns as $pattern) {
+            if ($this->matches($path, $pattern)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public function matches(string $path, string $pattern): bool
+    {
+        $path = $this->normalize($path);
+
+        // Raw regex form: #...#
+        if (strlen($pattern) >= 2 && $pattern[0] === '#' && str_ends_with($pattern, '#')) {
+            return (bool) preg_match($pattern, $path);
+        }
+
+        $pattern = $this->normalize($pattern);
+
+        if (!str_contains($pattern, '*')) {
+            return $path === $pattern;
+        }
+
+        return (bool) preg_match($this->globToRegex($pattern), $path);
+    }
+
+    private function normalize(string $path): string
+    {
+        // Strip query/fragment, collapse to a leading-slash form without a trailing slash.
+        $path = (string) parse_url($path, PHP_URL_PATH);
+        if ($path === '') {
+            $path = '/';
+        }
+        if ($path[0] !== '/') {
+            $path = '/' . $path;
+        }
+        if (strlen($path) > 1) {
+            $path = rtrim($path, '/');
+        }
+
+        return $path;
+    }
+
+    private function globToRegex(string $pattern): string
+    {
+        $out = '';
+        $len = strlen($pattern);
+
+        for ($i = 0; $i < $len; $i++) {
+            $c = $pattern[$i];
+
+            if ($c === '*') {
+                if (($i + 1) < $len && $pattern[$i + 1] === '*') {
+                    // '**' spans path separators
+                    $out .= '.*';
+                    $i++;
+                } else {
+                    // '*' stays within a single segment
+                    $out .= '[^/]*';
+                }
+                continue;
+            }
+
+            $out .= preg_quote($c, '#');
+        }
+
+        return '#^' . $out . '$#';
+    }
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Support/helpers.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+use DevinciIT\CerberusWeb\Config;
+use DevinciIT\CerberusWeb\Gateway;
+use DevinciIT\CerberusWeb\Http\GateResult;
+use DevinciIT\CerberusWeb\Http\LoginResult;
+use DevinciIT\CerberusWeb\Support\Hasher;
+
+if (!function_exists('gateway')) {
+    /**
+     * Build a reusable Gateway from a Config, config array, or config file path.
+     * Use this when you own the login/logout routes (login_mode = 'app') and want
+     * to call ->csrfToken(), ->login(), ->logout(), ->check() from your controllers.
+     *
+     * @param Config|array<string,mixed>|string $config
+     */
+    function gateway(Config|array|string $config): Gateway
+    {
+        return Gateway::make($config);
+    }
+}
+
+if (!function_exists('gateway_protect')) {
+    /**
+     * Front-controller one-liner: protect the current request. Emits the login
+     * page (or a redirect) and exits unless the visitor is authenticated.
+     *
+     * @param Config|array<string,mixed>|string $config
+     */
+    function gateway_protect(Config|array|string $config): GateResult
+    {
+        return Gateway::protect($config);
+    }
+}
+
+if (!function_exists('gateway_hash')) {
+    /**
+     * Generate a password_hash() digest suitable for the gateway config.
+     */
+    function gateway_hash(string $plaintext, string $algo = PASSWORD_DEFAULT, array $options = []): string
+    {
+        return Hasher::make($plaintext, $algo, $options);
+    }
+}
+
+if (!function_exists('gateway_login')) {
+    /**
+     * Process a submitted password from your own form and establish the session
+     * on success. Convenience wrapper over gateway($config)->login(...).
+     *
+     * @param Config|array<string,mixed>|string $config
+     */
+    function gateway_login(Config|array|string $config, string $password, ?string $csrfToken): LoginResult
+    {
+        return Gateway::make($config)->login($password, $csrfToken);
+    }
+}
+
+if (!function_exists('gateway_logout')) {
+    /**
+     * Clear the session and return where to send the visitor next.
+     *
+     * @param Config|array<string,mixed>|string $config
+     */
+    function gateway_logout(Config|array|string $config): string
+    {
+        return Gateway::make($config)->logout();
+    }
+}
+
+if (!function_exists('gateway_csrf')) {
+    /**
+     * CSRF token to embed in your own login form.
+     *
+     * @param Config|array<string,mixed>|string $config
+     */
+    function gateway_csrf(Config|array|string $config): string
+    {
+        return Gateway::make($config)->csrfToken();
+    }
+}
+
+if (!function_exists('gateway_check')) {
+    /**
+     * Is the current visitor authenticated?
+     *
+     * @param Config|array<string,mixed>|string $config
+     */
+    function gateway_check(Config|array|string $config): bool
+    {
+        return Gateway::make($config)->check();
+    }
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/Throttle/SessionThrottle.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Throttle;
+
+use DevinciIT\CerberusWeb\Contracts\SessionStoreInterface;
+use DevinciIT\CerberusWeb\Contracts\ThrottleInterface;
+
+/**
+ * Simple session-backed throttle: after $maxAttempts failures the identifier is
+ * locked for $lockSeconds. Attempts older than the decay window are discarded so
+ * a slow trickle of failures does not accumulate into a permanent lock.
+ *
+ * Limitation (documented, on purpose): because state lives in the session, an
+ * attacker who discards the cookie between attempts is never locked. Treat this
+ * as a courtesy speed bump, not a real defence. For internet-facing use, back
+ * ThrottleInterface with a persistent, IP-keyed store.
+ */
+final class SessionThrottle implements ThrottleInterface
+{
+    private const KEY = 'pwgw.throttle';
+
+    public function __construct(
+        private readonly SessionStoreInterface $session,
+        private readonly int $maxAttempts = 5,
+        private readonly int $lockSeconds = 300,
+        private readonly int $decaySeconds = 900,
+    ) {
+    }
+
+    public function lockedUntil(string $identifier): ?int
+    {
+        $state = $this->state($identifier);
+
+        if ($state['locked_until'] !== null && $state['locked_until'] > time()) {
+            return $state['locked_until'];
+        }
+
+        return null;
+    }
+
+    public function hit(string $identifier): void
+    {
+        $state = $this->state($identifier);
+        $now = time();
+
+        // Drop attempts outside the decay window.
+        $state['attempts'] = array_values(array_filter(
+            $state['attempts'],
+            fn (int $ts) => ($now - $ts) < $this->decaySeconds
+        ));
+        $state['attempts'][] = $now;
+
+        if (count($state['attempts']) >= $this->maxAttempts) {
+            $state['locked_until'] = $now + $this->lockSeconds;
+            $state['attempts'] = [];
+        }
+
+        $this->save($identifier, $state);
+    }
+
+    public function clear(string $identifier): void
+    {
+        $all = $this->all();
+        unset($all[$identifier]);
+        $this->session->put(self::KEY, $all);
+    }
+
+    /**
+     * @return array{attempts: int[], locked_until: int|null}
+     */
+    private function state(string $identifier): array
+    {
+        $entry = $this->all()[$identifier] ?? null;
+
+        return [
+            'attempts' => is_array($entry['attempts'] ?? null) ? $entry['attempts'] : [],
+            'locked_until' => isset($entry['locked_until']) ? (int) $entry['locked_until'] : null,
+        ];
+    }
+
+    /**
+     * @param array{attempts: int[], locked_until: int|null} $state
+     */
+    private function save(string $identifier, array $state): void
+    {
+        $all = $this->all();
+        $all[$identifier] = $state;
+        $this->session->put(self::KEY, $all);
+    }
+
+    /**
+     * @return array<string,mixed>
+     */
+    private function all(): array
+    {
+        $v = $this->session->get(self::KEY, []);
+
+        return is_array($v) ? $v : [];
+    }
+}
+CERBERUS_EOF
+
+emit "$TARGET/src/View/LoginRenderer.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\View;
+
+use DevinciIT\CerberusWeb\Config;
+
+/**
+ * Renders the login page to an HTML string. Isolates the include in its own
+ * scope so the view template can only see the variables it is handed.
+ */
+final class LoginRenderer
+{
+    private string $viewFile;
+
+    public function __construct(private readonly Config $config)
+    {
+        $this->viewFile = $config->viewPath ?? \dirname(__DIR__, 2) . '/resources/views/login.php';
+    }
+
+    public function render(
+        string $action,
+        string $fieldName,
+        string $csrfToken,
+        ?string $error = null,
+        ?int $lockedUntil = null,
+    ): string {
+        $csrfField = sprintf(
+            '<input type="hidden" name="_pwgw_csrf" value="%s">',
+            htmlspecialchars($csrfToken, ENT_QUOTES, 'UTF-8')
+        );
+
+        $data = [
+            'title' => $this->config->title,
+            'heading' => $this->config->heading,
+            'message' => $this->config->message,
+            'error' => $error,
+            'csrfToken' => $csrfToken,
+            'csrfField' => $csrfField,
+            'action' => $action,
+            'fieldName' => $fieldName,
+            'lockedUntil' => $lockedUntil,
+        ];
+
+        return (static function (string $__file, array $__data): string {
+            extract($__data, EXTR_SKIP);
+            ob_start();
+            include $__file;
+
+            return (string) ob_get_clean();
+        })($this->viewFile, $data);
+    }
+}
+CERBERUS_EOF
+
+emit "$TARGET/tests/GatewayTest.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace DevinciIT\CerberusWeb\Tests;
+
+use DevinciIT\CerberusWeb\Audit\AuditEvent;
+use DevinciIT\CerberusWeb\Audit\AuditEventType;
+use DevinciIT\CerberusWeb\Config;
+use DevinciIT\CerberusWeb\Contracts\AuditLoggerInterface;
+use DevinciIT\CerberusWeb\Contracts\SessionStoreInterface;
+use DevinciIT\CerberusWeb\Gateway;
+use DevinciIT\CerberusWeb\Http\Decision;
+use DevinciIT\CerberusWeb\Http\LoginResult;
+use DevinciIT\CerberusWeb\Http\RequestContext;
+use DevinciIT\CerberusWeb\Support\Hasher;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * In-memory session store so the full request lifecycle runs under PHPUnit
+ * without touching native PHP sessions.
+ */
+final class ArraySessionStore implements SessionStoreInterface
+{
+    /** @var array<string,mixed> */
+    public array $data = [];
+    public int $regenerated = 0;
+
+    public function start(): void
+    {
+    }
+
+    public function get(string $key, mixed $default = null): mixed
+    {
+        return $this->data[$key] ?? $default;
+    }
+
+    public function put(string $key, mixed $value): void
+    {
+        $this->data[$key] = $value;
+    }
+
+    public function has(string $key): bool
+    {
+        return array_key_exists($key, $this->data);
+    }
+
+    public function forget(string $key): void
+    {
+        unset($this->data[$key]);
+    }
+
+    public function flush(): void
+    {
+        $this->data = [];
+    }
+
+    public function regenerate(): void
+    {
+        $this->regenerated++;
+    }
+
+    public function id(): ?string
+    {
+        return 'test-session-' . spl_object_id($this);
+    }
+}
+
+/** Captures audit events for assertions. */
+final class SpyAuditLogger implements AuditLoggerInterface
+{
+    /** @var AuditEvent[] */
+    public array $events = [];
+
+    public function log(AuditEvent $event): void
+    {
+        $this->events[] = $event;
+    }
+
+    /** @return AuditEventType[] */
+    public function types(): array
+    {
+        return array_map(static fn (AuditEvent $e) => $e->type, $this->events);
+    }
+}
+
+final class GatewayTest extends TestCase
+{
+    private string $hash;
+
+    protected function setUp(): void
+    {
+        $this->hash = Hasher::make('correct horse');
+    }
+
+    private function gateway(ArraySessionStore $store, array $overrides = [], ?AuditLoggerInterface $audit = null): Gateway
+    {
+        $config = Config::fromArray(array_replace([
+            'hashes' => [$this->hash],
+            'except' => ['/assets/**', '/health'],
+            'max_attempts' => 3,
+            'lock_seconds' => 60,
+        ], $overrides));
+
+        return new Gateway($config, session: $store, audit: $audit);
+    }
+
+    private function ctx(string $method, string $path, array $body = []): RequestContext
+    {
+        return new RequestContext($method, $path, $path, $body);
+    }
+
+    private function csrf(ArraySessionStore $store): string
+    {
+        return (string) ($store->data['pwgw.csrf'] ?? '');
+    }
+
+    public function testUnauthenticatedProtectedPathIsChallenged(): void
+    {
+        $store = new ArraySessionStore();
+        $r = $this->gateway($store)->evaluate($this->ctx('GET', '/secret'));
+
+        self::assertSame(Decision::Challenge, $r->decision);
+        self::assertSame(401, $r->statusCode);
+        self::assertStringContainsString('name="password"', (string) $r->body);
+        self::assertSame('/secret', $store->data['intended'] ?? null);
+    }
+
+    public function testExemptPathsAreAllowed(): void
+    {
+        $gw = $this->gateway(new ArraySessionStore());
+        self::assertTrue($gw->evaluate($this->ctx('GET', '/assets/app.css'))->isAllow());
+        self::assertTrue($gw->evaluate($this->ctx('GET', '/health'))->isAllow());
+    }
+
+    public function testMissingCsrfIsRejected(): void
+    {
+        $store = new ArraySessionStore();
+        $gw = $this->gateway($store);
+        $gw->evaluate($this->ctx('GET', '/gateway'));
+        $r = $gw->evaluate($this->ctx('POST', '/gateway', ['password' => 'correct horse']));
+
+        self::assertSame(400, $r->statusCode);
+    }
+
+    public function testWrongPasswordDoesNotAuthenticate(): void
+    {
+        $store = new ArraySessionStore();
+        $gw = $this->gateway($store);
+        $gw->evaluate($this->ctx('GET', '/gateway'));
+        $r = $gw->evaluate($this->ctx('POST', '/gateway', [
+            'password' => 'nope',
+            '_pwgw_csrf' => $this->csrf($store),
+        ]));
+
+        self::assertSame(401, $r->statusCode);
+        self::assertNotSame(true, $store->data['auth'] ?? null);
+    }
+
+    public function testCorrectPasswordRedirectsToIntendedAndAuthenticates(): void
+    {
+        $store = new ArraySessionStore();
+        $gw = $this->gateway($store);
+        $gw->evaluate($this->ctx('GET', '/secret'));   // remembers intended
+        $gw->evaluate($this->ctx('GET', '/gateway'));  // seeds csrf
+
+        $r = $gw->evaluate($this->ctx('POST', '/gateway', [
+            'password' => 'correct horse',
+            '_pwgw_csrf' => $this->csrf($store),
+        ]));
+
+        self::assertSame(Decision::Redirect, $r->decision);
+        self::assertSame(303, $r->statusCode);
+        self::assertSame('/secret', $r->redirectTo);
+        self::assertSame(1, $store->regenerated);
+        self::assertTrue($store->data['auth']);
+        self::assertArrayNotHasKey('intended', $store->data);
+        self::assertTrue($gw->evaluate($this->ctx('GET', '/secret'))->isAllow());
+    }
+
+    public function testLogoutClearsAuth(): void
+    {
+        $store = new ArraySessionStore();
+        $store->data['auth'] = true;
+        $r = $this->gateway($store)->evaluate($this->ctx('POST', '/gateway/logout'));
+
+        self::assertSame(Decision::Redirect, $r->decision);
+        self::assertSame('/gateway', $r->redirectTo);
+        self::assertNotSame(true, $store->data['auth'] ?? null);
+    }
+
+    public function testThrottleLocksAfterMaxAttempts(): void
+    {
+        $store = new ArraySessionStore();
+        $gw = $this->gateway($store);
+        $gw->evaluate($this->ctx('GET', '/gateway'));
+
+        $r = null;
+        for ($i = 0; $i < 3; $i++) {
+            $r = $gw->evaluate($this->ctx('POST', '/gateway', [
+                'password' => 'bad',
+                '_pwgw_csrf' => $this->csrf($store),
+            ]));
+        }
+
+        self::assertSame(Decision::Locked, $r->decision);
+        self::assertSame(429, $r->statusCode);
+        self::assertArrayHasKey('Retry-After', $r->headers);
+    }
+
+    public function testProtectListedModeOnlyGuardsListedPaths(): void
+    {
+        $store = new ArraySessionStore();
+        $gw = $this->gateway($store, [
+            'mode' => Config::MODE_PROTECT_LISTED,
+            'only' => ['/admin/**'],
+        ]);
+
+        self::assertTrue($gw->evaluate($this->ctx('GET', '/public'))->isAllow());
+        self::assertSame(
+            Decision::Challenge,
+            $gw->evaluate($this->ctx('GET', '/admin/users'))->decision
+        );
+    }
+
+    public function testAuditRecordsLoginSuccess(): void
+    {
+        $store = new ArraySessionStore();
+        $spy = new SpyAuditLogger();
+        $gw = $this->gateway($store, [], $spy);
+
+        $gw->evaluate($this->ctx('GET', '/gateway'));
+        $gw->evaluate($this->ctx('POST', '/gateway', [
+            'password' => 'correct horse',
+            '_pwgw_csrf' => $this->csrf($store),
+        ]));
+
+        self::assertContains(AuditEventType::LoginSucceeded, $spy->types());
+        $event = $spy->events[array_key_last($spy->events)];
+        self::assertSame('/gateway', $event->path);
+        self::assertNotNull($event->sessionId);
+    }
+
+    public function testAuditRecordsFailureCsrfAndLockout(): void
+    {
+        $store = new ArraySessionStore();
+        $spy = new SpyAuditLogger();
+        $gw = $this->gateway($store, [], $spy);
+        $gw->evaluate($this->ctx('GET', '/gateway'));
+
+        // Missing CSRF
+        $gw->evaluate($this->ctx('POST', '/gateway', ['password' => 'x']));
+        self::assertContains(AuditEventType::CsrfFailed, $spy->types());
+
+        // Wrong password until lockout (max_attempts = 3)
+        for ($i = 0; $i < 3; $i++) {
+            $gw->evaluate($this->ctx('POST', '/gateway', [
+                'password' => 'bad',
+                '_pwgw_csrf' => $this->csrf($store),
+            ]));
+        }
+
+        self::assertContains(AuditEventType::LoginFailed, $spy->types());
+        self::assertContains(AuditEventType::LockedOut, $spy->types());
+    }
+
+    public function testAuditRecordsLogout(): void
+    {
+        $store = new ArraySessionStore();
+        $store->data['auth'] = true;
+        $spy = new SpyAuditLogger();
+
+        $this->gateway($store, [], $spy)->evaluate($this->ctx('POST', '/gateway/logout'));
+
+        self::assertContains(AuditEventType::Logout, $spy->types());
+    }
+
+    public function testAuditDoesNotLogChallengesByDefault(): void
+    {
+        $store = new ArraySessionStore();
+        $spy = new SpyAuditLogger();
+        $this->gateway($store, [], $spy)->evaluate($this->ctx('GET', '/secret'));
+
+        self::assertNotContains(AuditEventType::Challenged, $spy->types());
+    }
+
+    // -- Custom (app-owned) login flow --------------------------------------
+
+    public function testProgrammaticLoginSucceedsAndReturnsIntended(): void
+    {
+        $store = new ArraySessionStore();
+        $store->data['intended'] = '/reports';
+        $gw = $this->gateway($store, ['login_mode' => Config::LOGIN_APP]);
+
+        // seed a csrf token, then log in with it
+        $token = $gw->csrfToken();
+        $result = $gw->login('correct horse', $token, $this->ctx('POST', '/login'));
+
+        self::assertInstanceOf(LoginResult::class, $result);
+        self::assertTrue($result->authenticated);
+        self::assertSame('ok', $result->code);
+        self::assertSame('/reports', $result->redirectTo);
+        self::assertTrue($store->data['auth']);
+    }
+
+    public function testProgrammaticLoginRejectsWrongPassword(): void
+    {
+        $store = new ArraySessionStore();
+        $gw = $this->gateway($store, ['login_mode' => Config::LOGIN_APP]);
+        $token = $gw->csrfToken();
+
+        $result = $gw->login('nope', $token, $this->ctx('POST', '/login'));
+
+        self::assertFalse($result->authenticated);
+        self::assertSame('bad_password', $result->code);
+        self::assertNotSame(true, $store->data['auth'] ?? null);
+    }
+
+    public function testProgrammaticLoginRejectsBadCsrf(): void
+    {
+        $store = new ArraySessionStore();
+        $gw = $this->gateway($store, ['login_mode' => Config::LOGIN_APP]);
+        $gw->csrfToken();
+
+        $result = $gw->login('correct horse', 'not-the-token', $this->ctx('POST', '/login'));
+
+        self::assertFalse($result->authenticated);
+        self::assertSame('bad_csrf', $result->code);
+    }
+
+    public function testProgrammaticLogoutClearsAndReturnsLoginPath(): void
+    {
+        $store = new ArraySessionStore();
+        $store->data['auth'] = true;
+        $gw = $this->gateway($store, ['login_mode' => Config::LOGIN_APP, 'login_path' => '/login']);
+
+        $target = $gw->logout($this->ctx('GET', '/logout'));
+
+        self::assertSame('/login', $target);
+        self::assertNotSame(true, $store->data['auth'] ?? null);
+    }
+
+    public function testAppModeRedirectsProtectedPathToLogin(): void
+    {
+        $store = new ArraySessionStore();
+        $gw = $this->gateway($store, ['login_mode' => Config::LOGIN_APP, 'login_path' => '/login']);
+
+        $r = $gw->evaluate($this->ctx('GET', '/secret'));
+
+        self::assertSame(Decision::Redirect, $r->decision);
+        self::assertSame('/login', $r->redirectTo);
+        self::assertSame('/secret', $store->data['intended'] ?? null);
+    }
+
+    public function testAppModeDoesNotInterceptLoginRoute(): void
+    {
+        $store = new ArraySessionStore();
+        $gw = $this->gateway($store, ['login_mode' => Config::LOGIN_APP, 'login_path' => '/login']);
+
+        // Both GET and POST to the login route fall through to the app.
+        self::assertTrue($gw->evaluate($this->ctx('GET', '/login'))->isAllow());
+        self::assertTrue($gw->evaluate($this->ctx('POST', '/login', ['secret' => 'x']))->isAllow());
+    }
+
+    public function testCheckReflectsAuthState(): void
+    {
+        $store = new ArraySessionStore();
+        $gw = $this->gateway($store, ['login_mode' => Config::LOGIN_APP]);
+
+        self::assertFalse($gw->check($this->ctx('GET', '/')));
+        $store->data['auth'] = true;
+        self::assertTrue($gw->check($this->ctx('GET', '/')));
+    }
+}
+CERBERUS_EOF
+
+echo "Package written ($(find "$TARGET" -type f | wc -l | tr -d " ") files)."
+
+if [ "$WITH_DEMO" -eq 1 ]; then
+  echo "Writing demo app to $DEMO_TARGET ..."
+  mkdir -p "$DEMO_TARGET"
+emit "$DEMO_TARGET/.env.example" << 'CERBERUS_EOF'
+# Copy to .env and fill in. Generate the hash with:
+#   vendor/bin/cerberus hash
+GATEWAY_PASSWORD_HASH=
+
+# App
+APP_ENV=local
+APP_DEBUG=true
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/.gitignore" << 'CERBERUS_EOF'
+/vendor/
+/composer.lock
+/.env
+/storage/*.json
+!/storage/notes.example.json
+/storage/logs/
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/README.md" << 'CERBERUS_EOF'
+# CerberusWeb Demo
+
+A minimal PHP MVC app that puts a whole site behind [CerberusWeb](https://github.com/devinci-it/cerberus-web)
+with a single line in the front controller. Clone it, set a password, run it, and
+you have a working example of a public page, a health check, and a
+password-protected dashboard with real (flat-file) data.
+
+The entire integration is one line in `public/index.php`:
+
+```php
+Gateway::protect($root . '/config/gateway.php');
+```
+
+Everything below that runs only for authenticated visitors (or exempt paths).
+
+---
+
+## Layout
+
+```
+public/index.php            Front controller — autoload, env, Gateway::protect(), route
+config/
+  app.php                   App settings
+  gateway.php               CerberusWeb config (reads GATEWAY_PASSWORD_HASH from env)
+src/
+  Core/                     Env, Request, Router, Controller, View — a tiny MVC kernel
+  Controllers/
+    HomeController.php       GET /            (public, exempt)
+    HealthController.php     GET /health      (public JSON, exempt)
+    DashboardController.php  GET /dashboard, POST /dashboard/notes (protected)
+  Models/Note.php           Flat-file JSON store
+resources/views/            Layout + templates (server-rendered PHP)
+storage/notes.example.json  Seed data; writes go to storage/notes.json
+```
+
+Routes are exact-match and registered in `public/index.php`. `/gateway` and
+`/gateway/logout` are **not** app routes — CerberusWeb intercepts them before the
+router runs.
+
+---
+
+## Run it
+
+```bash
+# 1. Install (pulls in devinci-it/cerberus-web)
+composer install
+
+# 2. Set a password
+cp .env.example .env
+vendor/bin/cerberus hash            # prints a hash; paste it into .env as GATEWAY_PASSWORD_HASH
+
+# 3. Serve
+php -S 127.0.0.1:8000 -t public
+```
+
+Open <http://127.0.0.1:8000>:
+
+- `/` is public — the landing page loads without a password.
+- `/health` returns `{"status":"ok",...}` without a password (for monitors).
+- `/dashboard` sends you to the login page. Enter your password and you land on
+  the dashboard; add a note and it persists to `storage/notes.json`.
+- The **Log out** link clears the session and re-locks the protected area.
+
+Password not on Packagist yet? This template's `composer.json` already sets
+`minimum-stability: dev`; add the repository to install from source:
+
+```json
+"repositories": [
+    { "type": "vcs", "url": "https://github.com/devinci-it/cerberus-web" }
+]
+```
+
+---
+
+## What each piece demonstrates
+
+- **One-line gating.** `Gateway::protect()` at the top of the front controller
+  guards everything; you write no auth code.
+- **Exempt paths.** `/` and `/health` are in the gateway's `except` list, so
+  they stay public while the rest of the app is gated.
+- **Intended-URL return.** Hitting `/dashboard` while signed out, then logging
+  in, returns you to `/dashboard` — not a generic home page.
+- **App vs gateway CSRF.** The login form's CSRF is CerberusWeb's concern. The
+  "add note" form has its **own** app-level CSRF token (`App\Core\Controller`),
+  because the gateway protects access, not your app's individual write actions.
+- **Real data behind the gate.** `App\Models\Note` reads and writes a flat JSON
+  file — swap it for a database without touching the gate.
+
+---
+
+## Adapting it to your app
+
+1. Copy `config/gateway.php` and edit `except` to match your public paths and
+   asset directories.
+2. Add `Gateway::protect(...)` as the first real statement in your own front
+   controller (after autoload/env, before routing/output).
+3. Set `cookie_params['secure'] => true` and serve over HTTPS in production.
+
+See the [CerberusWeb README](https://github.com/devinci-it/cerberus-web) for the
+full config reference, PSR-15 usage, and the security notes.
+
+---
+
+## License
+
+MIT.
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/composer.json" << 'CERBERUS_EOF'
+{
+    "name": "devinci-it/cerberus-demo",
+    "description": "A minimal PHP MVC consumer app demonstrating devinci-it/cerberus-web as a whole-app password gate.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.1",
+        "devinci-it/cerberus-web": "^0.1"
+    },
+    "autoload": {
+        "psr-4": {
+            "App\\": "src/"
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "dev",
+    "prefer-stable": true
+}
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/config/app.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+return [
+    'env' => getenv('APP_ENV') ?: 'production',
+    'debug' => filter_var(getenv('APP_DEBUG') ?: 'false', FILTER_VALIDATE_BOOL),
+    'name' => 'CerberusWeb Demo',
+];
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/config/gateway.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+use DevinciIT\CerberusWeb\Config;
+
+return [
+    // Secret lives in the environment only (see .env.example). Generate with:
+    //   vendor/bin/cerberus hash
+    'hashes' => array_values(array_filter([
+        getenv('GATEWAY_PASSWORD_HASH') ?: null,
+    ])),
+
+    'mode' => Config::MODE_PROTECT_ALL,
+
+    // Reachable WITHOUT a password: the public landing page, the health check,
+    // and (as an example) a static asset dir. Everything else is gated.
+    'except' => [
+        '/',
+        '/health',
+        '/assets/**',
+    ],
+
+    'login_path' => '/gateway',
+    'logout_path' => '/gateway/logout',
+
+    // After a successful login, land on the dashboard rather than the public home.
+    'redirect_after_login' => '/dashboard',
+    'use_intended_url' => true,
+
+    'session_name' => 'cerberus_demo',
+    'cookie_params' => [
+        'httponly' => true,
+        'samesite' => 'Lax',
+        'secure' => false, // set true behind HTTPS
+        'path' => '/',
+    ],
+
+    // Audit logging enabled so the dashboard can show recent security events.
+    'audit' => [
+        'enabled' => true,
+        'path' => __DIR__ . '/../storage/logs/cerberus-audit.log',
+        'log_ip' => true,
+        'log_user_agent' => true,
+        'log_challenges' => false,
+    ],
+
+    'title' => 'CerberusWeb Demo — Sign in',
+    'heading' => 'This area is password protected',
+    'message' => 'Enter the demo password to reach the dashboard.',
+];
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/public/index.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Front controller. The ONLY CerberusWeb-specific line is Gateway::protect().
+ * Everything else is ordinary app bootstrap and routing.
+ */
+
+use App\Controllers\DashboardController;
+use App\Controllers\HealthController;
+use App\Controllers\HomeController;
+use App\Core\Env;
+use App\Core\Request;
+use App\Core\Router;
+use DevinciIT\CerberusWeb\Gateway;
+
+$root = \dirname(__DIR__);
+
+require $root . '/vendor/autoload.php';
+
+// Load .env into the environment (real env vars still win). Swap for
+// vlucas/phpdotenv if you prefer — then delete App\Core\Env.
+Env::load($root . '/.env');
+
+// --- The gate. Unauthenticated visitors get the login page and this exits;
+// --- authenticated visitors (and exempt paths) fall through. ---
+Gateway::protect($root . '/config/gateway.php');
+
+// --- Normal application from here on ---
+$router = new Router();
+$router->get('/', HomeController::class, 'index');
+$router->get('/health', HealthController::class, 'index');
+$router->get('/dashboard', DashboardController::class, 'index');
+$router->post('/dashboard/notes', DashboardController::class, 'store');
+
+$router->dispatch(new Request());
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/resources/views/dashboard/index.php" << 'CERBERUS_EOF'
+<?php /** @var array $notes @var string $csrf @var ?string $error @var callable $e */ ?>
+<h1>Dashboard</h1>
+<p class="lead">You're past the gate. These notes are read from a flat JSON file.</p>
+
+<?php if (!empty($error)): ?>
+    <div class="error"><?= $e($error) ?></div>
+<?php endif; ?>
+
+<div class="card">
+    <h3>Add a note</h3>
+    <form method="post" action="/dashboard/notes">
+        <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+        <div class="field">
+            <label for="title">Title</label>
+            <input type="text" id="title" name="title" required>
+        </div>
+        <div class="field">
+            <label for="body">Body</label>
+            <textarea id="body" name="body" rows="3"></textarea>
+        </div>
+        <button type="submit">Save note</button>
+    </form>
+</div>
+
+<div class="card">
+    <h3>Recent security events</h3>
+    <p style="margin:6px 0 12px;color:var(--muted);font-size:13px">Written by the CerberusWeb audit log.</p>
+    <?php if (empty($events)): ?>
+        <p style="color:var(--muted)">No events yet.</p>
+    <?php else: ?>
+        <table style="width:100%;border-collapse:collapse;font-size:13px">
+            <?php foreach ($events as $ev): ?>
+                <tr style="border-top:1px solid var(--border)">
+                    <td style="padding:6px 8px 6px 0;white-space:nowrap;color:var(--muted)"><?= $e($ev['ts'] ?? '') ?></td>
+                    <td style="padding:6px 8px"><code><?= $e($ev['event'] ?? '') ?></code></td>
+                    <td style="padding:6px 0;color:var(--muted)"><?= $e($ev['ip'] ?? '') ?></td>
+                </tr>
+            <?php endforeach; ?>
+        </table>
+    <?php endif; ?>
+</div>
+
+<?php foreach ($notes as $note): ?>
+    <div class="card">
+        <h3><?= $e($note['title'] ?? '') ?></h3>
+        <time><?= $e($note['created_at'] ?? '') ?></time>
+        <?php if (!empty($note['body'])): ?><p><?= $e($note['body']) ?></p><?php endif; ?>
+    </div>
+<?php endforeach; ?>
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/resources/views/errors/404.php" << 'CERBERUS_EOF'
+<?php /** @var string $path @var callable $e */ ?>
+<h1>404 — Not found</h1>
+<p class="lead">No route for <code><?= $e($path ?? '') ?></code>.</p>
+<p><a class="btn-link" href="/">Back to home</a></p>
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/resources/views/home.php" << 'CERBERUS_EOF'
+<?php /** @var callable $e */ ?>
+<h1>Public landing page</h1>
+<p class="lead">This page is in the gateway's <code>except</code> list, so anyone can see it without signing in.</p>
+
+<div class="card">
+    <h3>Try the gate</h3>
+    <p>The <a class="btn-link" href="/dashboard">Dashboard</a> is protected. Opening it while signed out
+       sends you to the login page; after you enter the password you land back on the dashboard.</p>
+</div>
+
+<div class="card">
+    <h3>What's wired up</h3>
+    <p style="margin-top:12px">
+        <code>GET /</code> — public (this page)<br>
+        <code>GET /health</code> — public JSON, for monitors<br>
+        <code>GET /dashboard</code> — protected<br>
+        <code>POST /dashboard/notes</code> — protected, app-level CSRF<br>
+        <code>/gateway</code> and <code>/gateway/logout</code> — handled by CerberusWeb, not the app router
+    </p>
+</div>
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/resources/views/layout.php" << 'CERBERUS_EOF'
+<?php /** @var string $title @var string $content */ ?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title><?= $e($title ?? 'CerberusWeb Demo') ?></title>
+<style>
+    :root {
+        color-scheme: light dark;
+        --bg: #f4f5f7; --surface: #fff; --border: #e2e4e8; --text: #1c1e21;
+        --muted: #6b7075; --accent: #1c1e21; --focus: #3b5bdb;
+        --err-bg: #fdecec; --err-border: #f5c2c2; --err-text: #a12622;
+    }
+    @media (prefers-color-scheme: dark) {
+        :root {
+            --bg: #16181c; --surface: #1f2226; --border: #2c3036; --text: #e4e6eb;
+            --muted: #9aa0a6; --accent: #e4e6eb;
+            --err-bg: #3a1e1e; --err-border: #5c2a2a; --err-text: #f5a3a3;
+        }
+    }
+    * { box-sizing: border-box; }
+    body {
+        margin: 0; background: var(--bg); color: var(--text);
+        font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+    header.top {
+        border-bottom: 1px solid var(--border); background: var(--surface);
+    }
+    .wrap { max-width: 760px; margin: 0 auto; padding: 0 20px; }
+    nav { display: flex; gap: 18px; align-items: center; height: 56px; }
+    nav .brand { font-weight: 600; margin-right: auto; }
+    nav a { color: var(--text); text-decoration: none; font-size: 14px; }
+    nav a:hover { text-decoration: underline; }
+    nav a.logout { color: var(--muted); }
+    main { padding: 32px 0 64px; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    p.lead { color: var(--muted); margin: 0 0 24px; }
+    .card {
+        background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+        padding: 20px; margin-bottom: 16px;
+    }
+    .card h3 { margin: 0 0 6px; font-size: 15px; }
+    .card time { color: var(--muted); font-size: 12px; }
+    .card p { margin: 8px 0 0; }
+    label { display: block; font-size: 13px; font-weight: 600; margin: 0 0 6px; }
+    input[type=text], textarea {
+        width: 100%; padding: 9px 11px; font: inherit; color: inherit;
+        background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+    }
+    input:focus, textarea:focus { outline: 2px solid var(--focus); outline-offset: 0; }
+    .field { margin-bottom: 12px; }
+    button {
+        padding: 9px 16px; font: inherit; font-weight: 600; color: var(--bg);
+        background: var(--accent); border: 0; border-radius: 6px; cursor: pointer;
+    }
+    .error { background: var(--err-bg); border: 1px solid var(--err-border); color: var(--err-text);
+        padding: 10px 12px; border-radius: 6px; font-size: 13px; margin-bottom: 16px; }
+    code { background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; font-size: 13px; }
+    a.btn-link { color: var(--focus); text-decoration: none; }
+</style>
+</head>
+<body>
+    <header class="top"><div class="wrap"><?php include __DIR__ . '/partials/nav.php'; ?></div></header>
+    <main><div class="wrap"><?= $content ?></div></main>
+</body>
+</html>
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/resources/views/partials/nav.php" << 'CERBERUS_EOF'
+<nav>
+    <a class="brand" href="/">CerberusWeb Demo</a>
+    <a href="/">Home</a>
+    <a href="/dashboard">Dashboard</a>
+    <a class="logout" href="/gateway/logout">Log out</a>
+</nav>
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/src/Controllers/DashboardController.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace App\Controllers;
+
+use App\Core\Controller;
+use App\Core\Request;
+use App\Models\AuditLog;
+use App\Models\Note;
+
+/**
+ * Protected area. Reaching any action here at all means CerberusWeb already let
+ * the request through — the gate runs in the front controller before routing, so
+ * an unauthenticated visitor never gets here; they see the login page instead.
+ */
+final class DashboardController extends Controller
+{
+    public function index(Request $request): void
+    {
+        $this->view('dashboard/index', [
+            'title' => 'Dashboard',
+            'notes' => (new Note())->all(),
+            'events' => (new AuditLog())->recent(),
+            'csrf' => $this->csrfToken(),
+            'error' => $request->input('error'),
+        ]);
+    }
+
+    public function store(Request $request): void
+    {
+        // App-level CSRF (separate from the gateway's login CSRF).
+        if (!$this->csrfValid($request->input('_csrf'))) {
+            $this->redirect('/dashboard?error=' . rawurlencode('Session expired. Try again.'));
+
+            return;
+        }
+
+        $title = trim((string) $request->input('title', ''));
+        $body = trim((string) $request->input('body', ''));
+
+        if ($title === '') {
+            $this->redirect('/dashboard?error=' . rawurlencode('Title is required.'));
+
+            return;
+        }
+
+        (new Note())->add($title, $body);
+        $this->redirect('/dashboard');
+    }
+}
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/src/Controllers/HealthController.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace App\Controllers;
+
+use App\Core\Controller;
+use App\Core\Request;
+
+/**
+ * Health check. Listed under `except` in the gateway config so monitors can hit
+ * it without a password. Returns JSON, not HTML.
+ */
+final class HealthController extends Controller
+{
+    public function index(Request $request): void
+    {
+        header('Content-Type: application/json');
+        echo json_encode(['status' => 'ok', 'time' => date('c')]);
+    }
+}
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/src/Controllers/HomeController.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace App\Controllers;
+
+use App\Core\Controller;
+use App\Core\Request;
+
+/**
+ * Public landing page. This route is listed under `except` in the gateway config,
+ * so it is reachable WITHOUT logging in — it explains the demo and links to the
+ * protected area.
+ */
+final class HomeController extends Controller
+{
+    public function index(Request $request): void
+    {
+        $this->view('home', [
+            'title' => 'CerberusWeb Demo',
+        ]);
+    }
+}
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/src/Core/Controller.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace App\Core;
+
+/**
+ * Base controller. Gives actions a view() helper and a simple app-level CSRF
+ * token for the app's OWN forms.
+ *
+ * Note: this CSRF token is separate from the one CerberusWeb uses on its login
+ * form. The gateway protects its login POST; your application is responsible for
+ * protecting its own state-changing requests, which is what this demonstrates.
+ */
+abstract class Controller
+{
+    protected function view(string $template, array $data = [], ?string $layout = 'layout'): void
+    {
+        (new View())->render($template, $data, $layout);
+    }
+
+    protected function redirect(string $to, int $status = 303): void
+    {
+        http_response_code($status);
+        header('Location: ' . $to);
+    }
+
+    protected function csrfToken(): string
+    {
+        if (session_status() !== PHP_SESSION_ACTIVE) {
+            @session_start();
+        }
+        if (empty($_SESSION['app_csrf'])) {
+            $_SESSION['app_csrf'] = bin2hex(random_bytes(32));
+        }
+
+        return $_SESSION['app_csrf'];
+    }
+
+    protected function csrfValid(?string $candidate): bool
+    {
+        if (session_status() !== PHP_SESSION_ACTIVE) {
+            @session_start();
+        }
+        $known = $_SESSION['app_csrf'] ?? '';
+
+        return is_string($candidate) && $candidate !== '' && is_string($known)
+            && $known !== '' && hash_equals($known, $candidate);
+    }
+}
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/src/Core/Env.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace App\Core;
+
+/**
+ * Minimal .env loader: no dependency, good enough for a template. It only sets
+ * variables that are not already present in the real environment, so a value
+ * exported by your host (systemd, Apache SetEnv, container) always wins over the
+ * file. For anything beyond this, drop in vlucas/phpdotenv and delete this class.
+ */
+final class Env
+{
+    public static function load(string $path): void
+    {
+        if (!is_file($path)) {
+            return;
+        }
+
+        foreach (file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
+            $line = trim($line);
+            if ($line === '' || $line[0] === '#' || !str_contains($line, '=')) {
+                continue;
+            }
+
+            [$key, $value] = explode('=', $line, 2);
+            $key = trim($key);
+            $value = trim($value, " \t\"'");
+
+            if ($key === '' || getenv($key) !== false) {
+                continue; // real environment wins
+            }
+
+            putenv("{$key}={$value}");
+            $_ENV[$key] = $value;
+        }
+    }
+}
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/src/Core/Request.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace App\Core;
+
+/**
+ * Thin wrapper over the current request. Kept deliberately small — the point of
+ * the template is to show the CerberusWeb integration, not to be a framework.
+ */
+final class Request
+{
+    public readonly string $method;
+    public readonly string $path;
+
+    public function __construct()
+    {
+        $this->method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
+        $path = (string) parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+        $normalized = $path === '' ? '/' : rtrim($path, '/');
+        $this->path = $normalized === '' ? '/' : $normalized;
+    }
+
+    public function input(string $key, ?string $default = null): ?string
+    {
+        $v = $_POST[$key] ?? $_GET[$key] ?? $default;
+
+        return is_string($v) ? $v : $default;
+    }
+}
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/src/Core/Router.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace App\Core;
+
+/**
+ * Bare-bones exact-match router: method + path -> [Controller::class, 'action'].
+ * Enough to demonstrate routing behind the gate without pulling in a dependency.
+ */
+final class Router
+{
+    /** @var array<string, array{0: class-string, 1: string}> */
+    private array $routes = [];
+
+    public function get(string $path, string $controller, string $action): void
+    {
+        $this->add('GET', $path, $controller, $action);
+    }
+
+    public function post(string $path, string $controller, string $action): void
+    {
+        $this->add('POST', $path, $controller, $action);
+    }
+
+    private function add(string $method, string $path, string $controller, string $action): void
+    {
+        $this->routes[$method . ' ' . $path] = [$controller, $action];
+    }
+
+    public function dispatch(Request $request): void
+    {
+        $route = $this->routes[$request->method . ' ' . $request->path] ?? null;
+
+        if ($route === null) {
+            http_response_code(404);
+            (new View())->render('errors/404', ['path' => $request->path], layout: 'layout');
+
+            return;
+        }
+
+        [$class, $action] = $route;
+        (new $class())->{$action}($request);
+    }
+}
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/src/Core/View.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace App\Core;
+
+/**
+ * Renders a PHP template, optionally wrapped in a layout. Templates live in
+ * resources/views and receive their data as extracted variables plus an $e()
+ * escaper. The layout receives the rendered inner HTML as $content.
+ */
+final class View
+{
+    private string $viewsDir;
+
+    public function __construct(?string $viewsDir = null)
+    {
+        $this->viewsDir = $viewsDir ?? \dirname(__DIR__, 2) . '/resources/views';
+    }
+
+    /**
+     * @param array<string,mixed> $data
+     */
+    public function render(string $template, array $data = [], ?string $layout = null): void
+    {
+        echo $this->capture($template, $data, $layout);
+    }
+
+    /**
+     * @param array<string,mixed> $data
+     */
+    public function capture(string $template, array $data = [], ?string $layout = null): string
+    {
+        $content = $this->include("{$this->viewsDir}/{$template}.php", $data);
+
+        if ($layout !== null) {
+            $content = $this->include(
+                "{$this->viewsDir}/{$layout}.php",
+                $data + ['content' => $content]
+            );
+        }
+
+        return $content;
+    }
+
+    /**
+     * @param array<string,mixed> $data
+     */
+    private function include(string $file, array $data): string
+    {
+        if (!is_file($file)) {
+            throw new \RuntimeException("View not found: {$file}");
+        }
+
+        return (static function (string $__file, array $__data): string {
+            $e = static fn (mixed $v): string => htmlspecialchars((string) $v, ENT_QUOTES, 'UTF-8');
+            extract($__data, EXTR_SKIP);
+            ob_start();
+            include $__file;
+
+            return (string) ob_get_clean();
+        })($file, $data);
+    }
+}
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/src/Models/AuditLog.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace App\Models;
+
+/**
+ * Reads the tail of the CerberusWeb JSONL audit log for display. Read-only —
+ * the gateway writes the log; the app just shows it.
+ */
+final class AuditLog
+{
+    private string $file;
+
+    public function __construct(?string $file = null)
+    {
+        $this->file = $file ?? \dirname(__DIR__, 2) . '/storage/logs/cerberus-audit.log';
+    }
+
+    /**
+     * @return array<int, array<string,mixed>>
+     */
+    public function recent(int $limit = 8): array
+    {
+        if (!is_file($this->file)) {
+            return [];
+        }
+
+        $lines = array_values(array_filter(
+            explode("\n", (string) file_get_contents($this->file)),
+            static fn ($l) => trim($l) !== ''
+        ));
+        $lines = array_slice($lines, -$limit);
+
+        $out = [];
+        foreach (array_reverse($lines) as $line) {
+            $row = json_decode($line, true);
+            if (is_array($row)) {
+                $out[] = $row;
+            }
+        }
+
+        return $out;
+    }
+}
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/src/Models/Note.php" << 'CERBERUS_EOF'
+<?php
+
+declare(strict_types=1);
+
+namespace App\Models;
+
+/**
+ * Flat-file JSON "notes" store. Demonstrates real data behind the gate without a
+ * database dependency. Reads/writes storage/notes.json; falls back to the seed
+ * example if no working file exists yet.
+ */
+final class Note
+{
+    private string $file;
+
+    public function __construct(?string $file = null)
+    {
+        $this->file = $file ?? \dirname(__DIR__, 2) . '/storage/notes.json';
+    }
+
+    /**
+     * @return array<int, array{id:string, title:string, body:string, created_at:string}>
+     */
+    public function all(): array
+    {
+        $path = is_file($this->file)
+            ? $this->file
+            : \dirname($this->file) . '/notes.example.json';
+
+        if (!is_file($path)) {
+            return [];
+        }
+
+        $data = json_decode((string) file_get_contents($path), true);
+
+        if (!is_array($data)) {
+            return [];
+        }
+
+        usort($data, static fn ($a, $b) => strcmp((string) ($b['created_at'] ?? ''), (string) ($a['created_at'] ?? '')));
+
+        return $data;
+    }
+
+    public function add(string $title, string $body): void
+    {
+        $notes = $this->all();
+        array_unshift($notes, [
+            'id' => bin2hex(random_bytes(6)),
+            'title' => $title,
+            'body' => $body,
+            'created_at' => date('c'),
+        ]);
+
+        $dir = \dirname($this->file);
+        if (!is_dir($dir)) {
+            mkdir($dir, 0775, true);
+        }
+
+        file_put_contents(
+            $this->file,
+            json_encode($notes, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES),
+            LOCK_EX
+        );
+    }
+}
+CERBERUS_EOF
+
+emit "$DEMO_TARGET/storage/notes.example.json" << 'CERBERUS_EOF'
+[
+    {
+        "id": "seed00000001",
+        "title": "Welcome",
+        "body": "This note is served from storage/notes.json behind the CerberusWeb gate. Add another below.",
+        "created_at": "2026-01-01T09:00:00+00:00"
+    }
+]
+CERBERUS_EOF
+
+  echo "Demo written ($(find "$DEMO_TARGET" -type f | wc -l | tr -d " ") files)."
+fi
+
+# --- Optional lint pass ---
+if command -v php >/dev/null 2>&1; then
+  echo "Linting PHP ..."
+  errors=0
+  while IFS= read -r f; do
+    if ! php -l "$f" >/dev/null 2>&1; then echo "  LINT FAIL: $f"; errors=1; fi
+  done < <(find "$TARGET" $( [ "$WITH_DEMO" -eq 1 ] && echo "$DEMO_TARGET" ) -name "*.php")
+  [ "$errors" -eq 0 ] && echo "  all PHP files OK" || { echo "Lint errors above."; exit 1; }
+else
+  echo "php not found — skipping lint."
+fi
+
+cat <<DONE
+
+Done.
+
+Next steps:
+  cd $TARGET
+  composer install
+  vendor/bin/cerberus hash        # generate a password hash
+  export GATEWAY_PASSWORD_HASH='...'
+
+Then add to your front controller:
+  DevinciIT\\CerberusWeb\\Gateway::protect(__DIR__.'/../config/gateway.php');
+DONE

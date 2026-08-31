@@ -4,7 +4,7 @@
  * Password gateway configuration.
  *
  * Copy this file into your app (e.g. config/gateway.php) and point the gateway
- * at it. Generate the hash with:  vendor/bin/gateway hash
+ * at it. Generate the hash with:  vendor/bin/cerberus hash
  *
  * Prefer supplying the hash via environment variable so it never lands in VCS.
  */
@@ -23,6 +23,12 @@ return [
     // protect_all  = everything is behind the gate except `except`
     // protect_listed = only paths in `only` are behind the gate
     'mode' => Config::MODE_PROTECT_ALL,
+
+    // 'managed' = the gateway owns the login/logout routes and renders the form.
+    // 'app'     = YOUR app owns those routes and the form; on a protected request
+    //             the gateway redirects to login_path instead of rendering, and
+    //             you call gateway($cfg)->login()/logout()/csrfToken() yourself.
+    'login_mode' => Config::LOGIN_MANAGED,
 
     // Used only in protect_listed mode.
     'only' => [
